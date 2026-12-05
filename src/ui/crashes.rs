@@ -184,6 +184,10 @@ impl App {
                         };
                         ui.label(RichText::new(title).font(semibold(18.0)));
                         ui.label(RichText::new(body).color(p.muted));
+                        if let (Some(prob), false) = (&report.problem, report.needs_admin) {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(Icon::WARNING.with(prob)).size(12.5).color(p.warn));
+                        }
                         if report.needs_admin && !self.elevated {
                             ui.add_space(6.0);
                             if widgets::primary_button(ui, &Icon::ADMIN.with("Restart as administrator"), true).clicked() {

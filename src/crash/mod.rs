@@ -7,6 +7,8 @@
 pub mod conclusion;
 pub mod details;
 pub mod dumpcfg;
+#[cfg(test)]
+mod fuzz_tests;
 pub mod kernel;
 pub mod mem;
 pub mod parse;

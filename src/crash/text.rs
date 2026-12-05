@@ -89,6 +89,21 @@ pub fn driver_facts(det: &DriverDetails, tz: &Tz) -> String {
     s
 }
 
+/// Why some dump files are missing from the report ("2 dump files could
+/// not be read"), unless the report already says administrator rights are
+/// needed.
+fn problem_note(r: &CrashReport) -> Option<String> {
+    let p = r.problem.as_deref()?;
+    if r.dumps.is_empty() && r.needs_admin {
+        return None;
+    }
+    Some(if r.needs_admin {
+        "some dump files need administrator rights to read".to_string()
+    } else {
+        p.to_string()
+    })
+}
+
 /// The crash section as plain text.
 pub fn section_text(r: &CrashReport, tz: &Tz, m: &Masker) -> String {
     let mut s = String::new();
@@ -111,6 +126,9 @@ pub fn section_text(r: &CrashReport, tz: &Tz, m: &Masker) -> String {
         for l in &c.lines {
             s.push_str(&format!("  - {}\n", m.mask(l)));
         }
+    }
+    if let Some(p) = problem_note(r) {
+        s.push_str(&format!("Note: {p}.\n"));
     }
     if !r.settings.is_empty() {
         s.push_str("\nCrash dump settings:\n");
@@ -205,6 +223,9 @@ pub fn section_html(r: &CrashReport, tz: &Tz, m: &Masker) -> String {
             s.push_str(&format!("<li>{}</li>", h(&m.mask(l))));
         }
         s.push_str("</ul>");
+    }
+    if let Some(p) = problem_note(r) {
+        s.push_str(&format!("<p class=\"muted\">Note: {}.</p>", h(&p)));
     }
     s.push_str("</div>");
     if !r.settings.is_empty() {
@@ -385,6 +406,24 @@ mod tests {
         assert!(s.contains("Version 1.2.3, Example Devices, built 2023-11-14, Not signed"));
         assert!(s.contains(r"C:\Users\<user>\Tools"), "{s}");
         assert!(!s.contains("Alex"));
+    }
+
+    #[test]
+    fn unreadable_dumps_are_mentioned() {
+        let tz = Tz::Fixed(0);
+        let m = Masker::default();
+        let mut r = report();
+        r.problem = Some("2 dump files could not be read".into());
+        assert!(section_text(&r, &tz, &m).contains("Note: 2 dump files could not be read."));
+        assert!(section_html(&r, &tz, &m).contains("Note: 2 dump files could not be read."));
+        // A folder whose only dump is damaged says so too.
+        r.dumps.clear();
+        assert!(section_text(&r, &tz, &m).contains("could not be read"));
+        // "Needs administrator" with nothing read is already said once.
+        r.problem = Some("Needs administrator".into());
+        r.needs_admin = true;
+        let s = section_text(&r, &tz, &m);
+        assert!(!s.contains("Note:") && s.contains("needs administrator rights"));
     }
 
     #[test]

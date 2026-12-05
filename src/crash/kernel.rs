@@ -60,6 +60,11 @@ impl PhysMap {
             if pages == 0 || bytes > MAX_BITMAP_BYTES || first_page >= size || first_page < 0x2038 {
                 return None;
             }
+            // The bitmap must be in the file before anything is allocated
+            // for it (a damaged header must not cost 64 MB of memory).
+            if 0x2038 + bytes > size {
+                return None;
+            }
             let mut raw = vec![0u8; bytes as usize];
             if !src.read_at(0x2038, &mut raw) {
                 return None;

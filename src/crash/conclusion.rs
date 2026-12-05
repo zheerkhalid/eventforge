@@ -62,12 +62,33 @@ pub fn conclude(dumps: &[CrashDump], details: &[DriverDetails], now: i64) -> Con
             v.len()
         };
         let top = c.by_driver.first().cloned();
+        // Two drivers named equally often: neither is "the" cause.
+        let tied = c
+            .by_driver
+            .get(1)
+            .is_some_and(|second| top.as_ref().is_some_and(|t| t.1 == second.1));
         c.tone = Some(Severity::Critical);
         match top {
+            Some((_, k)) if tied && k * 2 >= n.div_ceil(2) => {
+                let named: Vec<String> = c
+                    .by_driver
+                    .iter()
+                    .take(4)
+                    .map(|(name, k)| format!("{} ({})", drivers::describe(name), crashes_word(*k)))
+                    .collect();
+                c.headline = "The crashes point at different drivers".into();
+                c.lines
+                    .push(format!("Named as the likely cause: {}.", named.join(", ")));
+                c.lines.push("Update or reinstall each of them (see the drivers below). If blue screens go on with several drivers named, test the memory: damaged memory can make different drivers crash.".into());
+            }
             Some((name, k)) if k * 2 >= n || (n <= 2 && k >= 1) => {
                 let sure = blue
                     .iter()
-                    .filter(|d| d.driver.as_deref() == Some(name.as_str()))
+                    .filter(|d| {
+                        d.driver
+                            .as_deref()
+                            .is_some_and(|x| x.eq_ignore_ascii_case(&name))
+                    })
                     .filter_map(|d| d.confidence)
                     .max()
                     .unwrap_or(Confidence::Low);
@@ -225,6 +246,41 @@ mod tests {
         assert!(c.lines[1].contains("Example Graphics (from Example Devices)"));
         assert!(c.lines.iter().any(|l| l.contains("6 years old")));
         assert!(c.lines.iter().any(|l| l.contains("other 1 crash does not")));
+    }
+
+    #[test]
+    fn a_tie_names_no_single_driver() {
+        // Before: "1 of 2 crashes point at a.sys", picked by name order.
+        let dumps = [
+            d(0xD1, Some("b.sys"), Some(Confidence::High)),
+            d(0x7E, Some("a.sys"), Some(Confidence::High)),
+        ];
+        let c = conclude(&dumps, &[], 0);
+        assert_eq!(c.headline, "The crashes point at different drivers");
+        assert!(
+            c.lines[0].contains("a.sys (1 crash), b.sys (1 crash)"),
+            "{:?}",
+            c.lines
+        );
+        let dumps = [
+            d(0xD1, Some("b.sys"), Some(Confidence::High)),
+            d(0xD1, Some("b.sys"), Some(Confidence::High)),
+            d(0x7E, Some("a.sys"), Some(Confidence::Medium)),
+            d(0x7E, Some("a.sys"), Some(Confidence::Medium)),
+        ];
+        assert_eq!(
+            conclude(&dumps, &[], 0).headline,
+            "The crashes point at different drivers"
+        );
+        // A clear leader is still named, whatever the letter case.
+        let dumps = [
+            d(0xD1, Some("FakeGpu.sys"), Some(Confidence::Medium)),
+            d(0xD1, Some("fakegpu.sys"), Some(Confidence::High)),
+            d(0x7E, Some("a.sys"), Some(Confidence::Medium)),
+        ];
+        let c = conclude(&dumps, &[], 0);
+        assert_eq!(c.headline, "2 of 3 crashes point at FakeGpu.sys");
+        assert!(c.lines[0].starts_with("Very likely"));
     }
 
     #[test]

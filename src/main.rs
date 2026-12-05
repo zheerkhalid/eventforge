@@ -73,6 +73,20 @@ fn main() -> eframe::Result<()> {
     }
     if has("--crashes") {
         eventforge::sys::attach_parent_console();
+        // "--dumps" or "--export" with no value (or another flag after it)
+        // must not quietly fall back to this PC or to printing.
+        for flag in ["--dumps", "--export"] {
+            if has(flag) && value(flag).is_none_or(|v| v.starts_with("--")) {
+                eprintln!("EventForge: {flag} needs a value. See EventForge.exe --help.");
+                std::process::exit(2);
+            }
+        }
+        if let Some(path) = value("--dumps") {
+            if !std::path::Path::new(&path).exists() {
+                eprintln!("EventForge: {path}: no such file or folder (or it cannot be reached).");
+                std::process::exit(2);
+            }
+        }
         let tz = Tz::System;
         let report = if let Some(path) = value("--dumps") {
             eventforge::crash::for_path(std::path::Path::new(&path), eventforge::timeutil::now())

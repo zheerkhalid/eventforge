@@ -74,6 +74,7 @@ impl Masker {
     /// Masks `text`.
     pub fn mask(&self, text: &str) -> String {
         let mut s = mask_profile_paths(text);
+        s = mask_unc_hosts(&s);
         s = mask_sids(&s);
         s = mask_emails(&s);
         s = mask_domain_users(&s);
@@ -161,6 +162,42 @@ fn mask_profile_paths(text: &str) -> String {
         }
         rest = &after[name_len..];
     }
+}
+
+/// Network paths name a computer: `\\OFFICE-PC\ADMIN$\Minidump` →
+/// `\\<computer>\ADMIN$\Minidump` (dump folders opened from another PC).
+/// Device paths (`\\?\`, `\\.\`) and `localhost` stay.
+fn mask_unc_hosts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(r"\\") {
+        out.push_str(&rest[..i + 2]);
+        let after = &rest[i + 2..];
+        let len = after
+            .find([
+                '\\', '/', '"', '\'', ' ', '\n', '\r', '\t', ';', ',', ')', '<', '>',
+            ])
+            .unwrap_or(after.len());
+        let host = &after[..len];
+        // "C:\\Windows" (a doubled separator) is not a network path.
+        let mid_path = out[..out.len() - 2]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == ':' || c == '\\' || c == '.');
+        let keep = mid_path
+            || host.is_empty()
+            || host == "?"
+            || host == "."
+            || host.eq_ignore_ascii_case("localhost");
+        if keep {
+            out.push_str(host);
+        } else {
+            out.push_str("<computer>");
+        }
+        rest = &after[len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Account SIDs (`S-1-5-21-…`) → `<SID>`. Well-known short SIDs stay.
@@ -655,6 +692,34 @@ mod tests {
         assert_eq!(m.mask("D:/Users/sam/file"), "D:/Users/<user>/file");
         assert_eq!(m.mask("CORP\\jdoe logged"), "CORP\\<user> logged");
         assert_eq!(m.mask("C:\\Windows\\System32"), "C:\\Windows\\System32");
+    }
+
+    #[test]
+    fn masks_other_computers_in_network_paths() {
+        let m = Masker::default();
+        assert_eq!(
+            m.mask(r"Dump files from: \\OFFICE-PC\ADMIN$\Minidump"),
+            r"Dump files from: \\<computer>\ADMIN$\Minidump"
+        );
+        assert_eq!(
+            m.mask(r"\\nas.example.lan\share\Users\sam\x.dmp"),
+            r"\\<computer>\share\Users\<user>\x.dmp"
+        );
+        assert_eq!(m.mask(r"\\?\C:\Windows\x"), r"\\?\C:\Windows\x");
+        assert_eq!(m.mask(r"\\.\PhysicalDrive0"), r"\\.\PhysicalDrive0");
+        assert_eq!(m.mask(r"\\localhost\c$"), r"\\localhost\c$");
+        assert_eq!(m.mask(r"a \\ b"), r"a \\ b");
+        assert_eq!(m.mask(r"C:\\Windows\\x"), r"C:\\Windows\\x");
+        assert_eq!(m.mask(r"(\\PC2\c$)"), r"(\\<computer>\c$)");
+        // A crash report for another PC's share hides that PC's name.
+        let r = crate::crash::CrashReport {
+            folder: Some(r"\\OFFICE-PC\ADMIN$\Minidump".into()),
+            ..Default::default()
+        };
+        let tz = Tz::Fixed(0);
+        let t = crate::crash::text::standalone_text(&r, &tz, true);
+        let h = crate::crash::text::standalone_html(&r, &tz, true);
+        assert!(!t.contains("OFFICE-PC") && !h.contains("OFFICE-PC"), "{t}");
     }
 
     #[test]

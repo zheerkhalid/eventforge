@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.1
+
+### Fixed
+- **Crash reports from another PC's shared folder no longer show that PC's name.** Network paths such as `\\OFFICE-PC\ADMIN$\Minidump` are now masked as `\\<computer>\ADMIN$\Minidump` in the support report and the `--crashes` report.
+- **A tie between drivers is no longer reported as one driver's fault.** When two drivers are named equally often (for example one crash each), the conclusion now says the crashes point at different drivers and lists them, instead of picking one by alphabetical order.
+- **Dump files that could not be read are now mentioned in the crash report** ("1 dump file could not be read"), and on the Crash analysis page when a folder has no readable dumps.
+- **Command line:** `--crashes --dumps` with a missing or wrong path, or `--export` with no file name, now stops with an error (exit code 2) instead of quietly analysing this PC or printing the report.
+- A damaged bitmap dump header can no longer make EventForge set aside up to 64 MB of memory before finding out the file is too short.
+
+### Tests
+- Fuzz-style tests for the dump reader: random bytes, every truncation of small, kernel and bitmap dumps, thousands of mutated dumps, oversized header values, endless and looping driver lists and self-referencing page tables. None may panic, hang or read far more than the file holds.
+
 ## 1.1.0
 
 ### Added
