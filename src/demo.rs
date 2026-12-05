@@ -3,7 +3,9 @@
 //! and the user. The events go through the real classification and analysis.
 
 use crate::analysis::{self, Analysis};
-use crate::model::{CrashDump, RawEvent, SourceStatus};
+use crate::crash::details::{DriverDetails, Signature};
+use crate::crash::CrashReport;
+use crate::model::{CrashDump, DumpModule, RawEvent, SourceStatus};
 use crate::timeutil::Tz;
 
 /// The demo's fixed "now": Tuesday 24 November 2026, 16:20 local time (UTC+1).
@@ -657,6 +659,8 @@ pub fn raw() -> (Vec<RawEvent>, Vec<CrashDump>) {
     }
 
     b.events.sort_by_key(|e| e.time);
+    let mods = demo_modules();
+    let stack = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
     let dumps = vec![
         CrashDump {
             file: "111526-11234-01.dmp".into(),
@@ -667,8 +671,19 @@ pub fn raw() -> (Vec<RawEvent>, Vec<CrashDump>) {
             params: [0x28, 2, 0, 0xfffff8065a1c3e2f],
             dump_type: "Small memory dump".into(),
             build: Some(26200),
-            driver: Some("netwave64.sys".into()),
-            driver_note: "Found from the crash address in the dump's driver list.".into(),
+            uptime_secs: Some(5 * 3600 + 12 * 60),
+            processors: Some(12),
+            modules: mods.clone(),
+            fault_module: Some("netwave64.sys".into()),
+            stack_modules: stack(&[
+                "ntoskrnl.exe",
+                "netwave64.sys",
+                "ndis.sys",
+                "netwave64.sys",
+                "tcpip.sys",
+            ]),
+            depth: "Read 6 loaded drivers and 2,048 values from the crashing task's stack.".into(),
+            ..Default::default()
         },
         CrashDump {
             file: "112226-10937-01.dmp".into(),
@@ -684,12 +699,177 @@ pub fn raw() -> (Vec<RawEvent>, Vec<CrashDump>) {
             ],
             dump_type: "Small memory dump".into(),
             build: Some(26200),
-            driver: None,
-            driver_note:
-                "This stop code does not point at one driver's code, so no driver is named.".into(),
+            uptime_secs: Some(26 * 3600 + 40 * 60),
+            processors: Some(12),
+            modules: mods.clone(),
+            stack_modules: stack(&[
+                "ntoskrnl.exe",
+                "camlink64.sys",
+                "ntoskrnl.exe",
+                "camlink64.sys",
+                "hal.dll",
+            ]),
+            depth: "Read 6 loaded drivers and 2,048 values from the crashing task's stack.".into(),
+            ..Default::default()
+        },
+        // Older than the period: only on the crash analysis page.
+        CrashDump {
+            file: "100326-9812-01.dmp".into(),
+            size: 2_201_600,
+            file_time: at(52, 9, 2),
+            crash_time: Some(at(52, 8, 57)),
+            bugcheck: 0xD1,
+            params: [0x10, 2, 1, 0xfffff8065a1c41b0],
+            dump_type: "Small memory dump".into(),
+            build: Some(26200),
+            uptime_secs: Some(2 * 3600 + 5 * 60),
+            processors: Some(12),
+            modules: mods.clone(),
+            fault_module: Some("netwave64.sys".into()),
+            stack_modules: stack(&["netwave64.sys", "ndis.sys", "ntoskrnl.exe"]),
+            depth: "Read 6 loaded drivers and 2,048 values from the crashing task's stack.".into(),
+            ..Default::default()
+        },
+        // Windows recovered without a blue screen.
+        CrashDump {
+            file: "WATCHDOG-20261119-1412.dmp".into(),
+            size: 412_106_752,
+            file_time: at(5, 14, 12),
+            crash_time: Some(at(5, 14, 12)),
+            bugcheck: 0x141,
+            params: [0xffffc40f40a2b010, 0xfffff806721d33a0, 0, 0],
+            dump_type: "Live kernel memory dump".into(),
+            build: Some(26200),
+            live: true,
+            modules: mods,
+            fault_module: None,
+            stack_modules: stack(&[
+                "dxgkrnl.sys",
+                "pixelcore64.sys",
+                "pixelcore64.sys",
+                "dxgkrnl.sys",
+            ]),
+            depth: "Read 6 loaded drivers and 3,072 values from the crashing task's stack.".into(),
+            ..Default::default()
         },
     ];
     (b.events, dumps)
+}
+
+/// The invented drivers loaded in the demo dumps.
+fn demo_modules() -> Vec<DumpModule> {
+    [
+        (
+            "ntoskrnl.exe",
+            0xffff_f806_4c00_0000u64,
+            0x0104_5000u32,
+            0x9c3f_1a20u32,
+        ),
+        ("hal.dll", 0xffff_f806_4b80_0000, 0x0006_8000, 0x5b1e_77d0),
+        ("ndis.sys", 0xffff_f806_5800_0000, 0x0016_0000, 0x0b9d_33aa),
+        (
+            "netwave64.sys",
+            0xffff_f806_5a1b_0000,
+            0x0004_8000,
+            0x5e8a_0c10,
+        ),
+        (
+            "camlink64.sys",
+            0xffff_f806_5b20_0000,
+            0x0003_2000,
+            0x6492_5b00,
+        ),
+        (
+            "pixelcore64.sys",
+            0xffff_f806_7200_0000,
+            0x0280_0000,
+            0x6a10_2200,
+        ),
+    ]
+    .iter()
+    .map(|(n, b, s, t)| DumpModule {
+        name: n.to_string(),
+        base: *b,
+        size: *s,
+        timestamp: *t,
+    })
+    .collect()
+}
+
+/// The demo's crash analysis: verdicts made by the real code, driver
+/// details and settings invented (nothing is read from this PC).
+pub fn crash_report(dumps: Vec<CrashDump>) -> CrashReport {
+    let (dumps, _) = crate::crash::analyze(dumps, false, NOW);
+    let details = vec![
+        DriverDetails {
+            name: "netwave64.sys".into(),
+            path: Some(r"C:\Windows\System32\drivers\netwave64.sys".into()),
+            description: "Netwave Wireless Adapter Driver".into(),
+            company: "Netwave Labs".into(),
+            product: "Netwave Wireless".into(),
+            version: "3.1.42.0".into(),
+            file_date: Some(at(2100, 10, 0)),
+            signature: Signature::Signed,
+            link_date: Some(0x5e8a_0c10),
+        },
+        DriverDetails {
+            name: "camlink64.sys".into(),
+            path: Some(r"C:\Windows\System32\DriverStore\FileRepository\camlink.inf_amd64_5c1f\camlink64.sys".into()),
+            description: "CamLink USB Camera".into(),
+            company: "Brightlens".into(),
+            product: "CamLink".into(),
+            version: "2.8.0.117".into(),
+            file_date: Some(at(900, 10, 0)),
+            signature: Signature::Catalog,
+            link_date: Some(0x6492_5b00),
+        },
+        DriverDetails {
+            name: "pixelcore64.sys".into(),
+            path: Some(r"C:\Windows\System32\DriverStore\FileRepository\pixelcore.inf_amd64_09ab\pixelcore64.sys".into()),
+            description: "PixelCore Graphics Driver".into(),
+            company: "PixelCore Graphics".into(),
+            product: "PixelCore Display".into(),
+            version: "31.0.15.4601".into(),
+            file_date: Some(at(60, 10, 0)),
+            signature: Signature::Signed,
+            link_date: Some(0x6a10_2200),
+        },
+    ];
+    let conclusion = crate::crash::conclusion::conclude(&dumps, &details, NOW);
+    let settings = crate::crash::dumpcfg::evaluate(&crate::crash::dumpcfg::DumpConfig {
+        dump_kind: Some(7),
+        always_keep: Some(0),
+        auto_reboot: Some(1),
+        paging_files: Some(vec![r"?:\pagefile.sys".into()]),
+        system_drive: "C:".into(),
+        ram: 16 * 1024 * 1024 * 1024,
+        system_free: Some(18 * 1024 * 1024 * 1024),
+        dedicated_file: false,
+    });
+    CrashReport {
+        dumps,
+        details,
+        settings,
+        system: vec![
+            (
+                "Windows".into(),
+                "Windows 11 Pro 25H2 (build 26200.7171)".into(),
+            ),
+            ("PC".into(), "Example Computers Studio 7".into()),
+            ("Motherboard".into(), "Example Computers EC-B760".into()),
+            ("Firmware (BIOS/UEFI)".into(), "1.14.0 06/12/2026".into()),
+            (
+                "Processor".into(),
+                "Example Core 7 3.4 GHz (12 logical processors)".into(),
+            ),
+            ("Memory".into(), "16 GB".into()),
+        ],
+        conclusion,
+        folder: None,
+        problem: None,
+        needs_admin: false,
+        made: NOW,
+    }
 }
 
 /// What reading the invented sources gave.
@@ -746,16 +926,19 @@ fn windows_index() -> Vec<(i64, f64)> {
 /// The demo analysis, built through the real pipeline.
 pub fn analysis(days: u32) -> Analysis {
     let (events, dumps) = raw();
-    let classified = crate::scan::classify_all(&events, &dumps);
-    analysis::build(
+    let crash = crash_report(dumps);
+    let classified = crate::scan::classify_all(&events, &crash.dumps);
+    let mut a = analysis::build(
         classified,
         NOW,
         days,
         &tz(),
-        sources(&events, &dumps),
+        sources(&events, &crash.dumps),
         windows_index(),
         true,
-    )
+    );
+    a.crash = crash;
+    a
 }
 
 #[cfg(test)]

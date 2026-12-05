@@ -372,6 +372,9 @@ pub fn text(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
             }
         }
     }
+    if o.technical && (!a.crash.dumps.is_empty() || !a.crash.settings.is_empty()) {
+        s.push_str(&crate::crash::text::section_text(&a.crash, tz, &m));
+    }
     if !a.boots.is_empty() {
         s.push_str("\nStartups\n--------\n");
         for b in a.boots.iter().take(20) {
@@ -387,6 +390,9 @@ pub fn text(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
     }
     s
 }
+
+/// The report page's style sheet (shared with the crash analysis report).
+pub const CSS: &str = "body{font-family:'Segoe UI',system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 16px;color:#1b1f2a;background:#f6f7fb}h1{font-size:26px;margin:0}h2{font-size:18px;margin-top:28px}.muted{color:#5d6475}.card{background:#fff;border:1px solid #dde1ea;border-radius:12px;padding:14px 18px;margin:10px 0}.badge{display:inline-block;border-radius:10px;padding:2px 9px;font-size:12px;font-weight:600;color:#fff}.c{background:#e5484d}.w{background:#c98a00}.i{background:#2e9d68}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #e6e9f0;font-size:14px;vertical-align:top}code,pre{font-family:Consolas,monospace;font-size:12.5px}pre{white-space:pre-wrap;background:#f1f3f8;padding:8px;border-radius:8px}";
 
 fn h(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -410,7 +416,8 @@ pub fn html(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
     };
     let mut s = String::new();
     s.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>EventForge report</title><style>");
-    s.push_str("body{font-family:'Segoe UI',system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 16px;color:#1b1f2a;background:#f6f7fb}h1{font-size:26px;margin:0}h2{font-size:18px;margin-top:28px}.muted{color:#5d6475}.card{background:#fff;border:1px solid #dde1ea;border-radius:12px;padding:14px 18px;margin:10px 0}.badge{display:inline-block;border-radius:10px;padding:2px 9px;font-size:12px;font-weight:600;color:#fff}.c{background:#e5484d}.w{background:#c98a00}.i{background:#2e9d68}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:5px 8px;border-bottom:1px solid #e6e9f0;font-size:14px;vertical-align:top}code,pre{font-family:Consolas,monospace;font-size:12.5px}pre{white-space:pre-wrap;background:#f1f3f8;padding:8px;border-radius:8px}.head{border-left:6px solid ");
+    s.push_str(CSS);
+    s.push_str(".head{border-left:6px solid ");
     s.push_str(tone);
     s.push_str("}</style></head><body>");
     s.push_str(&format!(
@@ -537,6 +544,9 @@ pub fn html(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
         }
         s.push_str("</div>");
     }
+    if o.technical && (!a.crash.dumps.is_empty() || !a.crash.settings.is_empty()) {
+        s.push_str(&crate::crash::text::section_html(&a.crash, tz, &m));
+    }
     if !a.boots.is_empty() {
         s.push_str("<h2>Startups and shutdowns</h2><div class=\"card\"><table><tr><th>Started</th><th>Startup took</th><th>How the session before ended</th></tr>");
         for b in a.boots.iter().take(30) {
@@ -587,6 +597,14 @@ pub fn html(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
     }
     s.push_str("</table></div><p class=\"muted\">Made with EventForge by Zheer Khalid (zheer.dev). EventForge only reads the event logs.</p></body></html>");
     s
+}
+
+/// A text the user edited, as a simple self-contained web page.
+pub fn html_of_text(text: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>EventForge report</title><style>{CSS}</style></head><body><div class=\"card\"><pre>{}</pre></div></body></html>",
+        h(text)
+    )
 }
 
 /// Kinds that the report counts as problems (not the minor "other" ones).

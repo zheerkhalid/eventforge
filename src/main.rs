@@ -15,6 +15,11 @@ const USAGE: &str = "EventForge: Windows event logs in plain language
                                      (default 7) and exit; private details masked
   EventForge.exe --export <file.html|file.txt> [--days N] [--unmasked] [--minor]
                                      write the support report and exit
+  EventForge.exe --crashes [--dumps <folder|file.dmp>] [--export <file.html|file.txt>] [--unmasked]
+                                     analyse the crash dump files (this PC's, or
+                                     the folder or file given, e.g. a copy or
+                                     \\\\PC\\ADMIN$\\Minidump) and print or write
+                                     the crash report; nothing is changed
   EventForge.exe --demo              show invented problems; nothing is read
   EventForge.exe --screenshot <png> [--view <name>] [--light]
                                      render a page of the demo to a PNG and exit
@@ -23,7 +28,8 @@ const USAGE: &str = "EventForge: Windows event logs in plain language
   EventForge.exe --watch             the optional background watcher (tray icon;
                                      notifies about new serious problems)
 
-EventForge only reads the event logs; it never clears or changes them.
+EventForge only reads the event logs and crash dumps; it never clears or
+changes them.
 It makes no network requests.";
 
 fn main() -> eframe::Result<()> {
@@ -64,6 +70,50 @@ fn main() -> eframe::Result<()> {
     }
     if has("--watch") {
         std::process::exit(eventforge::watch::run());
+    }
+    if has("--crashes") {
+        eventforge::sys::attach_parent_console();
+        let tz = Tz::System;
+        let report = if let Some(path) = value("--dumps") {
+            eventforge::crash::for_path(std::path::Path::new(&path), eventforge::timeutil::now())
+        } else if has("--demo") {
+            eventforge::demo::analysis(30).crash
+        } else {
+            let (dumps, status) = eventforge::sources::minidump::scan_default(0);
+            eventforge::crash::for_this_pc(dumps, &status, eventforge::timeutil::now())
+        };
+        let tz = if has("--demo") {
+            eventforge::demo::tz()
+        } else {
+            tz
+        };
+        let mask = !has("--unmasked");
+        if let Some(path) = value("--export") {
+            let path = PathBuf::from(path);
+            let is_html = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+            let body = if is_html {
+                eventforge::crash::text::standalone_html(&report, &tz, mask)
+            } else {
+                eventforge::crash::text::standalone_text(&report, &tz, mask)
+            };
+            match std::fs::write(&path, body) {
+                Ok(()) => {
+                    eprintln!("Crash report written to {}", path.display());
+                    std::process::exit(0)
+                }
+                Err(e) => {
+                    eprintln!("EventForge: {}: {e}", path.display());
+                    std::process::exit(2)
+                }
+            }
+        }
+        print!(
+            "{}",
+            eventforge::crash::text::standalone_text(&report, &tz, mask)
+        );
+        std::process::exit(0);
     }
     let days_arg = value("--days").and_then(|d| d.parse::<u32>().ok());
     if has("--summary") || value("--export").is_some() {

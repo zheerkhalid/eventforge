@@ -408,8 +408,78 @@ pub struct CrashDump {
     pub dump_type: String,
     /// The Windows build the dump was written by, when present.
     pub build: Option<u32>,
-    /// The driver the crash points at, only when it can be found reliably.
+    /// The driver the crash points at, only when it can be found with some
+    /// confidence (see `confidence`).
     pub driver: Option<String>,
     /// Why no driver is named, or how it was found (plain words).
     pub driver_note: String,
+    /// How sure the verdict on `driver` is.
+    pub confidence: Option<Confidence>,
+    /// Other drivers (not part of Windows) that were active when Windows
+    /// stopped; possible causes, less likely than `driver`.
+    pub suspects: Vec<String>,
+    /// The stop code and the dump point at hardware rather than a driver.
+    pub hardware: bool,
+    /// From `C:\Windows\LiveKernelReports`: Windows recovered without a
+    /// blue screen.
+    pub live: bool,
+    /// How long Windows had been running, when the dump says.
+    pub uptime_secs: Option<u64>,
+    /// Number of processors, when the dump says.
+    pub processors: Option<u32>,
+    /// The drivers loaded when Windows stopped (empty when the dump's list
+    /// could not be read).
+    pub modules: Vec<DumpModule>,
+    /// The module that holds the code address given in the stop code's
+    /// parameters, when there is one.
+    pub fault_module: Option<String>,
+    /// Modules whose code addresses were found on the crashing thread's
+    /// stack, nearest the crash first (repeats kept, at most 64).
+    pub stack_modules: Vec<String>,
+    /// How much of the dump could be read, in plain words.
+    pub depth: String,
+}
+
+/// How sure a crash verdict is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Confidence {
+    /// One of several drivers that were active.
+    #[default]
+    Low,
+    /// Found on the crashing thread's stack, standing out from the rest.
+    Medium,
+    /// The crash address is inside this driver's code.
+    High,
+}
+
+impl Confidence {
+    pub fn label(self) -> &'static str {
+        match self {
+            Confidence::High => "Very likely",
+            Confidence::Medium => "Likely",
+            Confidence::Low => "Possible",
+        }
+    }
+
+    pub fn explain(self) -> &'static str {
+        match self {
+            Confidence::High => "The crash happened inside this driver's own code.",
+            Confidence::Medium => {
+                "This driver was busy in the task that crashed, and no other driver stands out."
+            }
+            Confidence::Low => "This driver was active when Windows stopped, but so were others.",
+        }
+    }
+}
+
+/// One driver or other kernel module listed in a crash dump.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DumpModule {
+    /// File name, e.g. `examplenet.sys`.
+    pub name: String,
+    pub base: u64,
+    pub size: u32,
+    /// The link time stamp in the file header (UTC seconds since 1970; for
+    /// Windows' own files often a hash rather than a date).
+    pub timestamp: u32,
 }

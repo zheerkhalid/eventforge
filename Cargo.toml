@@ -1,6 +1,6 @@
 [package]
 name = "eventforge"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Windows event logs in plain language: crashes, blue screens, unexpected restarts, failed updates and hardware errors, explained"
 authors = ["Zheer Khalid (https://zheer.dev)"]
@@ -35,6 +35,9 @@ version = "0.58"
 features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_WinTrust",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

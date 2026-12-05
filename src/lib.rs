@@ -4,6 +4,7 @@
 //! only parses the command line.
 pub mod analysis;
 pub mod classify;
+pub mod crash;
 pub mod demo;
 pub mod kb;
 pub mod model;

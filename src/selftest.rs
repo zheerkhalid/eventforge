@@ -91,7 +91,7 @@ pub fn run() -> Result<Vec<String>, String> {
     )?;
 
     // 3. A synthetic crash dump header.
-    let dump = crate::sources::minidump::parse(&synthetic_dump())
+    let dump = crate::crash::parse::read_bytes(&synthetic_dump())
         .ok_or("FAIL  synthetic crash dump header did not parse")?;
     check(
         &mut log,
@@ -105,6 +105,53 @@ pub fn run() -> Result<Vec<String>, String> {
             && di.code_name.as_deref() == kb::bugcheck(0xD1).map(|b| b.name),
         "crash dump explained",
     )?;
+
+    // 3b. Deeper: synthetic small and kernel dumps with driver lists and
+    // stacks, through the verdict.
+    {
+        use crate::crash::synth;
+        use crate::model::Confidence;
+        let small = crate::crash::parse::read_bytes(&synth::triage(
+            0xD1,
+            [0, 2, 0, 0xFFFF_F800_2000_0400],
+            synth::DRIVERS,
+            &[0xFFFF_F800_1000_0010],
+        ))
+        .ok_or("FAIL  synthetic small dump did not parse")?;
+        let mods = [
+            (
+                "ntoskrnl.exe",
+                0xFFFF_F801_0000_0000u64,
+                0x0100_0000u32,
+                1u32,
+            ),
+            (
+                "fakeaudio.sys",
+                0xFFFF_F801_3000_0000,
+                0x10_0000,
+                0x6600_0000,
+            ),
+        ];
+        let img = synth::image(&mods, &[0xFFFF_F801_0000_0100, 0xFFFF_F801_3000_0800]);
+        let kernel = crate::crash::parse::read_bytes(&synth::bitmap_dump(&img, 0x133, [0; 4]))
+            .ok_or("FAIL  synthetic kernel dump did not parse")?;
+        check(
+            &mut log,
+            small.modules.len() == 4
+                && kernel.modules.len() == 2
+                && kernel.stack_modules.len() == 2,
+            "crash dumps: driver lists and stacks read (small and kernel)",
+        )?;
+        let (dumps, _) = crate::crash::analyze(vec![small, kernel], false, crate::timeutil::now());
+        check(
+            &mut log,
+            dumps[0].driver.as_deref() == Some("fakegpu.sys")
+                && dumps[0].confidence == Some(Confidence::High)
+                && dumps[1].driver.as_deref() == Some("fakeaudio.sys")
+                && dumps[1].confidence == Some(Confidence::Medium),
+            "crash dumps: likely driver and confidence",
+        )?;
+    }
 
     // 4. The demo history through grouping, scores and the boot history.
     let a = crate::demo::analysis(30);

@@ -652,22 +652,84 @@ pub fn classify_dump(d: &CrashDump) -> Issue {
         issue.tech.push(("Windows build".into(), b.to_string()));
     }
     apply_bugcheck(&mut issue, d.bugcheck, d.params);
+    // Parameter meanings, where known.
+    if let Some(m) = kb::params::meanings(d.bugcheck) {
+        for (i, meaning) in m.iter().enumerate() {
+            let label = format!("Parameter {}", i + 1);
+            if let Some(slot) = issue.tech.iter_mut().find(|(k, _)| *k == label) {
+                let note = kb::params::value_note(d.bugcheck, i, d.params[i])
+                    .map(|n| format!(", {n}"))
+                    .unwrap_or_default();
+                slot.1 = format!("{}  ({meaning}{note})", slot.1);
+            }
+        }
+    }
+    if d.live {
+        issue.kind = Kind::Driver;
+        issue.severity = Severity::Warning;
+        issue.title = match &d.driver {
+            Some(drv) => {
+                format!("{drv} stopped responding; Windows recovered without a blue screen")
+            }
+            None => "A driver stopped responding; Windows recovered without a blue screen".into(),
+        };
+        issue.what = format!(
+            "Windows noticed a problem ({}) and restarted the part that hung instead of stopping with a blue screen. It saved a report about it.",
+            issue.code_name.as_deref().unwrap_or("a driver problem")
+        );
+        issue.rule = format!("livedump/{}", hex8(d.bugcheck & 0x0FFF_FFFF));
+        if issue.steps.is_empty() {
+            issue.steps.push("Install the newest driver for the device named here (graphics drivers are the most common).".into());
+        }
+    }
+    if let Some(u) = d.uptime_secs {
+        issue.tech.push((
+            "Windows had been running for".into(),
+            crate::timeutil::fmt_dur(u as i64),
+        ));
+    }
     match &d.driver {
         Some(drv) => {
-            issue
-                .tech
-                .push(("Driver named in the dump".into(), drv.clone()));
-            issue.what = format!("{} The crash dump points at {drv}.", issue.what);
-            issue.steps.insert(
-                0,
-                format!("Find out what {drv} belongs to (search its name) and update or reinstall that driver or program."),
+            let sure = d.confidence.unwrap_or_default();
+            issue.tech.push((
+                "Likely cause".into(),
+                format!("{drv} ({})", sure.label().to_lowercase()),
+            ));
+            let what = kb::drivers::describe(drv);
+            issue.what = format!(
+                "{} The crash dump points at {what}{}.",
+                issue.what,
+                match sure {
+                    crate::model::Confidence::High => "",
+                    _ => " (likely, not certain)",
+                }
             );
+            if !d.live {
+                issue.cause = format!("{} {}", d.driver_note, issue.cause)
+                    .trim()
+                    .to_string();
+            }
+            let step = match kb::drivers::known(drv) {
+                Some(k) => format!("{drv} is {}. {}", k.what, k.update),
+                None => format!("Find out what {drv} belongs to (search its name) and update or reinstall that driver or program."),
+            };
+            issue.steps.insert(0, step);
         }
         None => {
             if !d.driver_note.is_empty() {
                 issue.tech.push(("Driver".into(), d.driver_note.clone()));
             }
+            if !d.suspects.is_empty() {
+                issue
+                    .tech
+                    .push(("Also active".into(), d.suspects.join(", ")));
+            }
         }
+    }
+    if d.driver.is_some() && !d.suspects.is_empty() {
+        issue
+            .tech
+            .push(("Also active".into(), d.suspects.join(", ")));
     }
     issue
 }
@@ -914,6 +976,8 @@ mod tests {
             build: Some(26100),
             driver: Some("examplenet.sys".into()),
             driver_note: String::new(),
+            confidence: Some(crate::model::Confidence::High),
+            ..Default::default()
         };
         let i = classify_dump(&d);
         assert_eq!(i.time, 1_800_000_000);

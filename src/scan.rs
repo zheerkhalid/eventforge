@@ -21,9 +21,17 @@ pub fn scan(days: u32, tz: &Tz, progress: &dyn Fn(&str)) -> Analysis {
         ..Default::default()
     };
     let read = sources::read_all(&opts, progress);
+    progress("Working out what caused each crash…");
+    let dump_status = read
+        .sources
+        .iter()
+        .find(|s| s.name == "Crash dumps")
+        .cloned()
+        .unwrap_or_default();
+    let crash = crate::crash::for_this_pc(read.dumps, &dump_status, now);
     progress("Explaining what was found…");
-    let classified = classify_all(&read.events, &read.dumps);
-    analysis::build(
+    let classified = classify_all(&read.events, &crash.dumps);
+    let mut a = analysis::build(
         classified,
         now,
         days,
@@ -31,7 +39,9 @@ pub fn scan(days: u32, tz: &Tz, progress: &dyn Fn(&str)) -> Analysis {
         read.sources,
         read.stability,
         elevated,
-    )
+    );
+    a.crash = crash;
+    a
 }
 
 /// Classifies raw events and crash dumps.

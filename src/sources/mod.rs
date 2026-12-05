@@ -48,7 +48,9 @@ pub fn read_all(opts: &ReadOptions, progress: &dyn Fn(&str)) -> ReadResult {
     // thread) are read on a second thread while the event logs are read here.
     let (logs, (dumps, dump_status), reliability) = std::thread::scope(|s| {
         let side = s.spawn(move || {
-            let dumps = minidump::scan_default(since);
+            // Every dump is read (the crash analysis looks at all of them);
+            // only those in the period become problems.
+            let dumps = minidump::scan_default(0);
             let reliability = reliability::read(since);
             (dumps, reliability)
         });

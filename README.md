@@ -13,15 +13,15 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
   <img alt="Platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge&logo=windows11&logoColor=white" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-stable-B7410E?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-3AA0F5?style=for-the-badge" />
-  <img alt="EXE size" src="https://img.shields.io/badge/EXE-4.6%20MB-E8466F?style=for-the-badge" />
+  <img alt="EXE size" src="https://img.shields.io/badge/EXE-4.9%20MB-E8466F?style=for-the-badge" />
 </p>
 
 <p>
-  <img alt="Knowledge base" src="https://img.shields.io/badge/explained-177%20events%20%C2%B7%2072%20stop%20codes-3AA0F5?style=flat-square" />
+  <img alt="Knowledge base" src="https://img.shields.io/badge/explained-177%20events%20%C2%B7%2072%20stop%20codes%20%C2%B7%2077%20drivers-3AA0F5?style=flat-square" />
   <img alt="Read only" src="https://img.shields.io/badge/logs-read%20only-10C98F?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-62%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-95%20passing-10C98F?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-E8466F?style=flat-square" />
 </p>
 
@@ -39,7 +39,13 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
 ---
 
 > [!NOTE]
-> **First release.** EventForge has been run against the real event logs of one Windows 11 PC without administrator rights: 30 days of the System, Application, Setup and operational logs and the reliability records were read in about 40 seconds and explained, and the self-test passes. Not yet tested on real data: the administrator-only parts (startup and shutdown times, failed sign-in counts and reading crash dump files). Naming the driver from a crash dump has been tested only with synthetic dumps; when the dump's driver list cannot be read safely, EventForge says so instead of guessing. Screenshots come from the demo mode.
+> **New in 1.1: crash analysis.** EventForge now reads small, kernel, complete and live kernel crash dumps without a debugger. It names the driver that most likely caused each blue screen, says how sure it is, and checks whether Windows is set to save crash information.
+>
+> **How it was tested:**
+> - Dump reading and the verdicts were tested with synthetic dumps built byte by byte: small dumps, and kernel dumps in both memory layouts with real page tables.
+> - The PC used for development had no crash dumps, so no real dump has been analysed yet. When a dump's driver list or stack cannot be read safely, EventForge says so instead of guessing.
+> - The crash dump settings check, the driver lookups (version, maker, signature) and the system facts were checked live on one Windows 11 PC.
+> - Screenshots come from the demo mode.
 
 ## ✨ Features
 
@@ -70,7 +76,6 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
 
 ### 💥 Blue screens and crashes
 - Stop codes from Windows' crash records and from the crash dump files
-- Names the driver from a small crash dump when that can be found reliably, and says so when it cannot
 - App crashes and "not responding" events, .NET crashes, with the exception code explained
 - App reliability: which apps crash most
 
@@ -87,16 +92,38 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
 <tr>
 <td valign="top">
 
+### 🔧 Crash analysis
+- Reads small, kernel, complete and automatic memory dumps and live kernel reports, with no debugger or symbols needed
+- For each blue screen it names the likely driver from the crash address and the crashing task's stack, with how sure it is (very likely, likely, possible) or "hardware"
+- One conclusion over all dumps, for example "3 of 4 crashes point at the Wi-Fi driver"
+- The four numbers after the stop code explained in plain words
+
+</td>
+<td valign="top">
+
+### 🧩 Drivers and crash settings
+- Driver details from this PC: version, maker, location, date, and whether the file is signed
+- 77 common add-on drivers explained by name (graphics, Wi-Fi, security software, anti-cheat…), with how to update each and old drivers flagged
+- Checks that Windows will save crash information (dumps on, page file, low disk space) and offers a fix
+- Open dump files from any folder: a copy, a USB stick, or another PC's shared folder
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
 ### 📋 Copy for support
-- An HTML or text report, ready to send to whoever helps you
+- An HTML or text report, ready to send to whoever helps you, now with the crash dump analysis
 - User names, the computer name and personal folders masked by default
-- `EventForge.exe --summary` and `--export report.html` from the command line
+- "Edit before sending": change or remove anything in the text yourself
+- `EventForge.exe --summary`, `--export report.html` and `--crashes` from the command line
 
 </td>
 <td valign="top">
 
 ### 🔒 Private and careful
-- Only reads the logs: never clears or changes them
+- Only reads the logs and crash dumps: never clears or changes them
+- Changes a Windows setting only when you press a Fix button and confirm
 - No telemetry, no network requests
 - Optional notification near the clock when a new serious problem is logged (off by default)
 - Kurdish, Arabic and other right-to-left text in event messages and app names shown properly
@@ -112,6 +139,10 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
 <tr>
 <td width="50%" align="center"><b>Problems, grouped</b><br><img src="docs/screenshots/problems.png" alt="Problems" /></td>
 <td width="50%" align="center"><b>A blue screen, explained</b><br><img src="docs/screenshots/issue.png" alt="Issue" /></td>
+</tr>
+<tr>
+<td width="50%" align="center"><b>Crash analysis</b><br><img src="docs/screenshots/crashes.png" alt="Crash analysis" /></td>
+<td width="50%" align="center"><b>Drivers and crash dump settings</b><br><img src="docs/screenshots/crashes-drivers.png" alt="Drivers and crash dump settings" /></td>
 </tr>
 <tr>
 <td width="50%" align="center"><b>Technical details on request</b><br><img src="docs/screenshots/issue-tech.png" alt="Technical details" /></td>
@@ -141,7 +172,7 @@ Get it from the [**latest release**](https://github.com/zheerkhalid/eventforge/r
 |---|---|
 | `EventForge-Setup.exe` | Installer with shortcuts and an uninstaller (no administrator rights needed) |
 | `EventForge-x.y.z-portable-x64.zip` | Portable: unzip and run |
-| `EventForge.exe` | The bare 4.6 MB EXE |
+| `EventForge.exe` | The bare 4.9 MB EXE |
 
 EventForge works without administrator rights. **See more (administrator)** restarts it with administrator rights to also read startup and shutdown times, the crash dump files and the count of failed sign-ins.
 
@@ -154,7 +185,8 @@ EventForge works without administrator rights. **See more (administrator)** rest
 | Setup log and selected operational logs | Update and servicing failures, driver installs, Microsoft Defender detections | No |
 | Reliability records | Extra crash and install records, Windows' own stability index | No |
 | Diagnostics-Performance log | How long each startup and shutdown took, what slowed it down | Yes |
-| `C:\Windows\Minidump` | Stop code, parameters and time from each crash dump, and the driver when it can be found | Yes |
+| `C:\Windows\Minidump`, `C:\Windows\MEMORY.DMP`, `C:\Windows\LiveKernelReports` | Stop code, parameters and time of each crash, the loaded drivers and the crashing task's stack, and from those the likely cause | Yes |
+| Crash dump and page file settings, driver files and their signatures, PC make and model | The "Is Windows set to save crash information?" check, driver details and the facts about the PC in the report | No |
 | Security log | Failed sign-ins, as counts only | Yes |
 
 The knowledge base explains 177 event IDs, 72 blue-screen stop codes, 62 Windows Update error codes and 30 app crash codes, all written for this app. Events it does not know are shown as minor items with their source and ID.
@@ -163,7 +195,8 @@ Good to know:
 
 - Windows only keeps a limited amount of log history; on a busy PC the oldest days may already be gone.
 - Event messages are in the language Windows uses; EventForge's own explanations are in English.
-- A crash dump names the faulting driver only for some stop codes; EventForge says when it cannot tell.
+- A crash verdict is a well-founded guess, not proof. EventForge shows how sure it is and says when no single driver stands out.
+- Without symbols, EventForge names drivers, not functions inside them. It never downloads anything.
 - The stability score is EventForge's own (10 = no problems that day, lowered by crashes and errors and slowly recovering), not Windows' Reliability Monitor index.
 
 ## 🏗️ Build from source
@@ -183,7 +216,8 @@ cargo test
 | `EventForge.exe --demo` | Invented problems; nothing is read from your PC |
 | `EventForge.exe --summary [--days 7]` | Print a plain summary (private details masked) |
 | `EventForge.exe --export report.html [--days 30] [--unmasked]` | Write the support report (`.html` or `.txt`) |
-| `EventForge.exe --selftest` | Run synthetic events and a synthetic crash dump through the whole pipeline |
+| `EventForge.exe --crashes [--dumps <folder or file.dmp>] [--export crashes.html]` | Analyse this PC's crash dumps (or the folder or file given) and print or write the crash report |
+| `EventForge.exe --selftest` | Run synthetic events and synthetic crash dumps through the whole pipeline |
 | `EventForge.exe --screenshot out.png --view home [--light]` | Render a demo page to a PNG |
 
 The icon is drawn in code at build time. The C runtime is linked statically, so the EXE runs on a clean Windows install.

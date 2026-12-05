@@ -10,7 +10,9 @@
 
 mod bugchecks;
 mod codes;
+pub mod drivers;
 mod events;
+pub mod params;
 
 use crate::model::{same_provider, Kind, Severity};
 

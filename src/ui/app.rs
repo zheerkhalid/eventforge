@@ -1,6 +1,7 @@
 //! Application state and the window frame: header, navigation rail, the
 //! background read of the logs, toasts, the About box and screenshots.
 
+use super::crashes::CrashState;
 use super::issue::IssueState;
 use super::problems::ProblemsState;
 use super::report_view::ReportState;
@@ -37,6 +38,7 @@ pub enum Page {
     Home,
     Problems,
     Issue,
+    Crashes,
     Timeline,
     Startup,
     Apps,
@@ -118,6 +120,7 @@ pub struct App {
     pub(super) issue: IssueState,
     pub(super) timeline: TimelineState,
     pub(super) report: ReportState,
+    pub(super) crashes: CrashState,
 
     pub(super) about_open: bool,
     pub(super) toasts: Vec<Toast>,
@@ -189,6 +192,7 @@ impl App {
             problems: ProblemsState::default(),
             issue: IssueState::default(),
             timeline: TimelineState::default(),
+            crashes: CrashState::default(),
             about_open: false,
             toasts: Vec::new(),
             logo,
@@ -243,6 +247,14 @@ impl App {
                         self.issue.scroll_to_tech = true;
                     }
                 }
+            }
+            "crashes" => {
+                self.page = Page::Crashes;
+                self.crashes.open_first();
+            }
+            "crashes-drivers" => {
+                self.page = Page::Crashes;
+                self.crashes.scroll_to = Some(820.0);
             }
             "timeline" => self.page = Page::Timeline,
             "startup" => self.page = Page::Startup,
@@ -555,9 +567,10 @@ impl App {
                     Stroke::new(1.0_f32, p.border),
                 );
                 ui.spacing_mut().item_spacing.y = 4.0;
-                let items: [(Page, Icon, &str); 7] = [
+                let items: [(Page, Icon, &str); 8] = [
                     (Page::Home, Icon::HOME, "Home"),
                     (Page::Problems, Icon::WARNING, "Problems"),
+                    (Page::Crashes, Icon::REPAIR, "Crash analysis"),
                     (Page::Timeline, Icon::LIST, "What happened"),
                     (Page::Startup, Icon::POWER, "Startup & shutdown"),
                     (Page::Apps, Icon::APPS, "App reliability"),
@@ -645,7 +658,7 @@ impl App {
                                 .color(p.good),
                         )
                         .on_hover_text(
-                            "EventForge only reads the logs. It never changes or clears them, and makes no network requests.",
+                            "EventForge only reads the logs and crash dumps and makes no network requests. It changes a Windows setting only when you press a Fix button and confirm.",
                         );
                     });
                 });
@@ -832,6 +845,7 @@ impl eframe::App for App {
                     Page::Home => self.home_ui(ui, &data),
                     Page::Problems => self.problems_ui(ui, &data),
                     Page::Issue => self.issue_ui(ui, &data),
+                    Page::Crashes => self.crashes_ui(ui, &data),
                     Page::Timeline => self.timeline_ui(ui, &data),
                     Page::Startup => self.startup_ui(ui, &data),
                     Page::Apps => self.apps_ui(ui, &data),

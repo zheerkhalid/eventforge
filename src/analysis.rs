@@ -140,6 +140,8 @@ pub struct Analysis {
     pub windows_index: Vec<(i64, f64)>,
     /// Running as administrator when this was read.
     pub elevated: bool,
+    /// The crash dump analysis (all dumps found, not only this period).
+    pub crash: crate::crash::CrashReport,
 }
 
 /// How much one issue of a kind lowers that day's score.
@@ -580,6 +582,7 @@ pub fn build(
         sources,
         windows_index,
         elevated,
+        crash: Default::default(),
     }
 }
 
@@ -625,9 +628,18 @@ fn dedupe(issues: &mut Vec<Issue>) {
                     };
                     let subject = issues[dump].subject.clone();
                     let tech = issues[dump].tech.clone();
+                    let (what, cause, steps) = (
+                        issues[dump].what.clone(),
+                        issues[dump].cause.clone(),
+                        issues[dump].steps.clone(),
+                    );
                     let ev = &mut issues[event];
                     if ev.subject.is_empty() && !subject.is_empty() {
                         ev.subject = subject;
+                        // The dump's verdict says more than the stop code alone.
+                        ev.what = what;
+                        ev.cause = cause;
+                        ev.steps = steps;
                     }
                     for t in tech {
                         if !ev.tech.iter().any(|(k, _)| *k == t.0) {

@@ -13,6 +13,10 @@ pub struct ReportState {
     pub minor: bool,
     pub technical: bool,
     preview: Option<(i32, bool, bool, bool, String)>,
+    /// Let the user change the text before copying or saving it.
+    pub editing: bool,
+    /// The edited text (starts as the preview).
+    edited: Option<String>,
 }
 
 impl ReportState {
@@ -23,11 +27,26 @@ impl ReportState {
             minor: false,
             technical: true,
             preview: None,
+            editing: false,
+            edited: None,
         }
     }
 
     pub fn invalidate(&mut self) {
         self.preview = None;
+        self.edited = None;
+    }
+
+    /// The text that will be copied or saved.
+    fn final_text(&self) -> String {
+        match (&self.edited, self.editing) {
+            (Some(t), true) => t.clone(),
+            _ => self
+                .preview
+                .as_ref()
+                .map(|x| x.4.clone())
+                .unwrap_or_default(),
+        }
     }
 
     fn options(&self, read_days: i32) -> ReportOptions {
@@ -76,6 +95,10 @@ impl App {
         if !fresh {
             let text = report::text(&data.a, &self.tz, &opts);
             self.report.preview = Some((key.0, key.1, key.2, key.3, text));
+            self.report.edited = None;
+        }
+        if self.report.editing && self.report.edited.is_none() {
+            self.report.edited = self.report.preview.as_ref().map(|x| x.4.clone());
         }
         let mut copy = false;
         let mut save_html = false;
@@ -125,7 +148,13 @@ impl App {
                         ui,
                         &mut st.technical,
                         "Include technical details",
-                        "Codes and Windows' own values, useful for a technician.",
+                        "Codes and Windows' own values and the crash dump analysis, useful for a technician.",
+                    );
+                    option_row(
+                        ui,
+                        &mut st.editing,
+                        "Edit before sending",
+                        "Change or remove anything in the text yourself. Changing the options above starts again from the generated text.",
                     );
                 });
                 widgets::card(ui, |ui| {
@@ -154,20 +183,21 @@ impl App {
             let right_w = ui.available_width();
             ui.allocate_ui_with_layout(vec2(right_w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 widgets::card(ui, |ui| {
+                    let editing = self.report.editing;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Preview").font(semibold(15.0)));
+                        ui.label(RichText::new(if editing { "Your text" } else { "Preview" }).font(semibold(15.0)));
                         ui.label(
-                            RichText::new("exactly what will be copied or saved as text")
-                                .size(12.5)
-                                .color(p.faint),
+                            RichText::new(if editing {
+                                "type to change it; this is what will be copied or saved"
+                            } else {
+                                "exactly what will be copied or saved as text"
+                            })
+                            .size(12.5)
+                            .color(p.faint),
                         );
                     });
-                    let text = self
-                        .report
-                        .preview
-                        .as_ref()
-                        .map(|x| x.4.as_str())
-                        .unwrap_or("");
+                    let st = &mut self.report;
+                    let preview = st.preview.as_ref().map(|x| x.4.as_str()).unwrap_or("");
                     Frame::new()
                         .fill(p.bg)
                         .corner_radius(egui::CornerRadius::same(8))
@@ -179,14 +209,27 @@ impl App {
                                 .auto_shrink([false, false])
                                 .max_height((height - 96.0).max(160.0))
                                 .show(ui, |ui| {
-                                    let mut view = text;
-                                    ui.add(
-                                        egui::TextEdit::multiline(&mut view)
-                                            .font(egui::FontId::monospace(12.0))
-                                            .desired_width(f32::INFINITY)
-                                            .frame(false)
-                                            .code_editor(),
-                                    );
+                                    match (editing, st.edited.as_mut()) {
+                                        (true, Some(text)) => {
+                                            ui.add(
+                                                egui::TextEdit::multiline(text)
+                                                    .font(egui::FontId::monospace(12.0))
+                                                    .desired_width(f32::INFINITY)
+                                                    .frame(false)
+                                                    .code_editor(),
+                                            );
+                                        }
+                                        _ => {
+                                            let mut view = preview;
+                                            ui.add(
+                                                egui::TextEdit::multiline(&mut view)
+                                                    .font(egui::FontId::monospace(12.0))
+                                                    .desired_width(f32::INFINITY)
+                                                    .frame(false)
+                                                    .code_editor(),
+                                            );
+                                        }
+                                    }
                                 });
                         });
                 });
@@ -195,12 +238,7 @@ impl App {
 
         let opts = self.report.options(read_days);
         if copy {
-            let text = self
-                .report
-                .preview
-                .as_ref()
-                .map(|x| x.4.clone())
-                .unwrap_or_default();
+            let text = self.report.final_text();
             ui.ctx().copy_text(text);
             self.toast(
                 "The report was copied. Paste it into an e-mail or a chat.",
@@ -219,10 +257,12 @@ impl App {
                 .add_filter(filter, &[ext])
                 .save_file();
             if let Some(path) = picked {
-                let body = if save_html {
-                    report::html(&data.a, &self.tz, &opts)
-                } else {
-                    report::text(&data.a, &self.tz, &opts)
+                let edited = self.report.editing && self.report.edited.is_some();
+                let body = match (save_html, edited) {
+                    (true, false) => report::html(&data.a, &self.tz, &opts),
+                    (true, true) => report::html_of_text(&self.report.final_text()),
+                    (false, true) => self.report.final_text(),
+                    (false, false) => report::text(&data.a, &self.tz, &opts),
                 };
                 match std::fs::write(&path, body) {
                     Ok(()) => self.toast(format!("Saved to {}", path.display()), false),

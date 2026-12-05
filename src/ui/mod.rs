@@ -3,6 +3,7 @@ mod app;
 mod apps;
 pub mod bidi;
 mod charts;
+mod crashes;
 mod home;
 mod issue;
 mod problems;
