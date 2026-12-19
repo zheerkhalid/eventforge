@@ -241,7 +241,7 @@ fn version_info(path: &Path) -> Option<(String, String, String, String)> {
         {
             let pairs = (len as usize / 4).min(8);
             let words = std::slice::from_raw_parts(ptr as *const u16, pairs * 2);
-            for p in words.chunks_exact(2) {
+            for p in words.as_chunks::<2>().0 {
                 langs.push((p[0], p[1]));
             }
         }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.2
+
+### Changed
+- Updated dependencies: security fixes (serde_json) and replacements for yanked crate versions (serde, pin-project-lite, owned_ttf_parser). EventForge works exactly as before.
+
 ## 1.1.1
 
 ### Fixed

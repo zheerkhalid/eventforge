@@ -71,8 +71,10 @@ impl PhysMap {
             }
             raw.resize(raw.len().div_ceil(8) * 8, 0);
             let words: Vec<u64> = raw
-                .chunks_exact(8)
-                .map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8])))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| u64::from_le_bytes(*c))
                 .collect();
             let mut ranks = Vec::with_capacity(words.len());
             let mut total = 0u64;
@@ -259,8 +261,10 @@ impl<'a> Kernel<'a> {
                 let mut raw = vec![0u8; len];
                 if self.read(buffer, &mut raw) {
                     let units: Vec<u16> = raw
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
                         .collect();
                     String::from_utf16(&units).unwrap_or_default()
                 } else {
@@ -296,8 +300,10 @@ impl<'a> Kernel<'a> {
                 break;
             }
             out.extend(
-                buf.chunks_exact(8)
-                    .map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))),
+                buf.as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| u64::from_le_bytes(*c)),
             );
             va += chunk as u64;
         }

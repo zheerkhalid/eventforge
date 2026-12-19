@@ -288,8 +288,10 @@ pub fn triage_stack(bytes: &[u8]) -> Vec<u64> {
         return Vec::new();
     }
     bytes[off..off + size]
-        .chunks_exact(8)
-        .map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8])))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| u64::from_le_bytes(*c))
         .collect()
 }
 
