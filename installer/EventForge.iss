@@ -46,6 +46,8 @@ Name: "{autodesktop}\EventForge"; Filename: "{app}\EventForge.exe"; Tasks: deskt
 
 [Run]
 Filename: "{app}\EventForge.exe"; Description: "{cm:LaunchProgram,EventForge}"; Flags: nowait postinstall skipifsilent
+; An update stops the background watcher: start it again if it is turned on.
+Filename: "{app}\EventForge.exe"; Parameters: "--watch"; Flags: nowait; Check: WatcherIsOn
 
 [UninstallRun]
 ; Stop the optional background watcher (it only reads the logs).
@@ -55,6 +57,12 @@ Filename: "{app}\EventForge.exe"; Parameters: "--stop-watch"; Flags: runhidden w
 Type: files; Name: "{app}\LICENSE.txt"
 
 [Code]
+// The watcher's own start-with-Windows entry says whether the user wants it.
+function WatcherIsOn: Boolean;
+begin
+  Result := RegValueExists(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'EventForge');
+end;
+
 // Before files are replaced on an upgrade: stop the background watcher.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var

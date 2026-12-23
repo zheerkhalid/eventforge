@@ -130,6 +130,19 @@ fn main() -> eframe::Result<()> {
         std::process::exit(0);
     }
     let days_arg = value("--days").and_then(|d| d.parse::<u32>().ok());
+    // Never fall back to something else quietly, or open the window.
+    let bad = if has("--days") && days_arg.is_none() {
+        Some("--days needs a number")
+    } else if has("--export") && value("--export").is_none_or(|v| v.starts_with("--")) {
+        Some("--export needs a file name")
+    } else {
+        None
+    };
+    if let Some(problem) = bad {
+        eventforge::sys::attach_parent_console();
+        eprintln!("EventForge: {problem}. See EventForge.exe --help.");
+        std::process::exit(2);
+    }
     if has("--summary") || value("--export").is_some() {
         eventforge::sys::attach_parent_console();
         let days = days_arg
@@ -137,7 +150,7 @@ fn main() -> eframe::Result<()> {
             .clamp(1, 90);
         let tz = Tz::System;
         let quiet = has("--summary");
-        let analysis = if has("--demo") {
+        let mut analysis = if has("--demo") {
             eventforge::demo::analysis(days.max(30))
         } else {
             eventforge::scan::scan(days.max(30), &tz, &|line: &str| {
@@ -146,6 +159,10 @@ fn main() -> eframe::Result<()> {
                 }
             })
         };
+        if !has("--demo") {
+            let ignored = Settings::load(&settings::default_data_dir()).ignored;
+            eventforge::analysis::mark_ignored(&mut analysis, &ignored);
+        }
         let tz = if has("--demo") {
             eventforge::demo::tz()
         } else {
@@ -189,7 +206,6 @@ fn main() -> eframe::Result<()> {
         view: value("--view").or_else(|| std::env::var("EVENTFORGE_VIEW").ok()),
         light: has("--light"),
     };
-    let _ = Settings::load(&settings::default_data_dir());
     ui::run(options, window_icon())
 }
 

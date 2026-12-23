@@ -27,6 +27,8 @@ pub struct Settings {
     pub notify: bool,
     /// The newest event time the background watcher has already told about.
     pub notified_until: i64,
+    /// Problems the user chose to ignore, by group key.
+    pub ignored: Vec<String>,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             show_minor: false,
             notify: false,
             notified_until: 0,
+            ignored: Vec::new(),
         }
     }
 }

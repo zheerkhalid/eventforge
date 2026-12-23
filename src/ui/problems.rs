@@ -33,6 +33,8 @@ pub struct ProblemsState {
     /// Only problems of this app (from App reliability).
     pub app: Option<String>,
     pub search: String,
+    /// List the ignored problems too.
+    pub show_ignored: bool,
 }
 
 /// Whether a group is about `app` (an app's file name).
@@ -73,7 +75,7 @@ impl App {
             |_| {},
         );
         let show_minor = self.settings.show_minor;
-        let visible = |g: &&Group| show_minor || g.severity != Severity::Info;
+        let visible = |g: &&Group| (show_minor || g.severity != Severity::Info) && !g.ignored;
         let base: Vec<&Group> = data.a.groups.iter().filter(visible).collect();
         let st = &mut self.problems;
 
@@ -148,10 +150,11 @@ impl App {
         ui.add_space(6.0);
 
         let needle = st.search.trim().to_lowercase();
-        let rows: Vec<&Group> = data
+        let mut rows: Vec<&Group> = data
             .a
             .groups
             .iter()
+            .filter(|g| st.show_ignored || !g.ignored)
             .filter(|g| st.filter.matches(g.kind))
             .filter(|g| match st.severity {
                 Some(s) => g.severity == s,
@@ -160,13 +163,19 @@ impl App {
             .filter(|g| st.app.as_deref().is_none_or(|app| is_about_app(g, app)))
             .filter(|g| matches_text(data, g, &needle))
             .collect();
+        // Ignored ones last.
+        rows.sort_by_key(|g| g.ignored);
+        let ignored = data.a.groups.iter().filter(|g| g.ignored).count();
+        let show_ignored = st.show_ignored;
+        let mut toggle_ignored = false;
         let hidden_minor = if show_minor || st.severity.is_some() {
             0
         } else {
             data.a
                 .groups
                 .iter()
-                .filter(|g| g.severity == Severity::Info && st.filter.matches(g.kind))
+                .filter(|g| g.severity == Severity::Info && !g.ignored)
+                .filter(|g| st.filter.matches(g.kind))
                 .filter(|g| st.app.as_deref().is_none_or(|app| is_about_app(g, app)))
                 .filter(|g| matches_text(data, g, &needle))
                 .count()
@@ -226,7 +235,27 @@ impl App {
                         }
                     });
                 }
+                if ignored > 0 {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "You ignore {ignored} {}.",
+                                if ignored == 1 { "problem" } else { "problems" }
+                            ))
+                            .size(12.5)
+                            .color(p.faint),
+                        );
+                        let label = if show_ignored { "Hide" } else { "Show" };
+                        if widgets::link(ui, label).clicked() {
+                            toggle_ignored = true;
+                        }
+                    });
+                }
             });
+        if toggle_ignored {
+            self.problems.show_ignored = !show_ignored;
+        }
         if show_hidden {
             self.settings.show_minor = true;
         }
@@ -240,7 +269,11 @@ impl App {
 pub fn group_row(ui: &mut Ui, data: &Data, g: &Group, tz: &crate::timeutil::Tz, now: i64) -> bool {
     let p = pal(ui);
     let (rect, resp) = widgets::row(ui, 62.0);
-    let color = widgets::sev_color(&p, Some(g.severity));
+    let (color, state) = if g.ignored {
+        (p.muted, "Ignored")
+    } else {
+        (widgets::sev_color(&p, Some(g.severity)), g.severity.short())
+    };
     widgets::icon_disc(
         ui,
         pos2(rect.left() + 26.0, rect.center().y),
@@ -297,11 +330,9 @@ pub fn group_row(ui: &mut Ui, data: &Data, g: &Group, tz: &crate::timeutil::Tz, 
         pos2(rect.right() - 12.0 - 100.0, rect.top() + 9.0),
         vec2(100.0, 22.0),
     );
-    let galley = ui.painter().layout_no_wrap(
-        g.severity.short().to_string(),
-        super::theme::semibold(11.5),
-        color,
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(state.to_string(), super::theme::semibold(11.5), color);
     let bw = galley.size().x + 14.0;
     widgets::paint_badge(
         ui,
@@ -309,7 +340,7 @@ pub fn group_row(ui: &mut Ui, data: &Data, g: &Group, tz: &crate::timeutil::Tz, 
             pos2(badge_rect.right() - bw, badge_rect.top()),
             vec2(bw, 22.0),
         ),
-        g.severity.short(),
+        state,
         color,
     );
     widgets::text_in_right(

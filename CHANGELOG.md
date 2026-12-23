@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- **Ignore a problem you already know about.** Open it and press Ignore: it no longer counts on Home and is not announced. The Problems page keeps it under "You ignore 1 problem", where you can undo it.
+- **"Installed just before".** A problem now lists the updates and programs that were installed in the three days before it was first seen. The support report lists them too.
+- Copying one problem now masks user names, the computer name and personal folders, like the report does (it follows the same setting).
+
+### Fixed
+- **A blue screen was never announced.** With notifications on, a crash that Windows recorded while starting, before you signed in, was skipped.
+- **One crash counted as two or three.** A blue screen and its "restarted without shutting down" record, a crash of a .NET app logged by both .NET and Windows, a blue screen that was only logged the next morning, and a failed update listed in two places are now one problem each.
+- Home said "stable" even when the System or Application log could not be read. It now says that something is missing.
+- The report could show part of a user name with a space in it ("John Smith"), a computer name with its domain, and the old name of a renamed PC.
+- Turning notifications off and on again could leave them off. Turning them off from the icon near the clock was undone by the next change in Settings. After an update, notifications stayed off until the next sign-in.
+- The name of an app in "Program Files (x86)" could be shown as "Program Files".
+- An event source with a name in another script could close EventForge.
+- The time a shutdown took was shown at the wrong startup.
+- `--export` without a file name and `--days` without a number now say what is wrong.
+
 ## 1.1.2
 
 ### Changed

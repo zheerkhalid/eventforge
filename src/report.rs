@@ -73,23 +73,53 @@ impl Masker {
 
     /// Masks `text`.
     pub fn mask(&self, text: &str) -> String {
-        let mut s = mask_profile_paths(text);
-        s = mask_unc_hosts(&s);
+        let mut s = mask_unc_hosts(text);
         s = mask_sids(&s);
         s = mask_emails(&s);
-        s = mask_domain_users(&s);
+        // Known names first: they are replaced whole, also with spaces.
         for c in &self.computers {
-            s = replace_word_ci(&s, c, "<computer>");
+            s = replace_host_ci(&s, c, "<computer>");
         }
         for u in &self.users {
             s = replace_word_ci(&s, u, "<user>");
         }
-        s
+        s = mask_profile_paths(&s);
+        mask_domain_users(&s)
     }
 }
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '-' || c == '.'
+}
+
+/// Like [`replace_word_ci`], but also takes a domain that follows the name:
+/// `PC-ONE.corp.example` -> `<computer>`.
+fn replace_host_ci(text: &str, host: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, token) in text.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let start = token
+            .find(|c: char| c.is_alphanumeric())
+            .unwrap_or(token.len());
+        let core = &token[start..];
+        let fqdn = core.get(..host.len()).is_some_and(|p| {
+            p.eq_ignore_ascii_case(host)
+                && core[host.len()..]
+                    .strip_prefix('.')
+                    .is_some_and(|d| d.starts_with(|c: char| c.is_alphanumeric()))
+        });
+        if fqdn {
+            let end = core.find(|c: char| !is_word_char(c)).unwrap_or(core.len());
+            out.push_str(&token[..start]);
+            out.push_str(with);
+            out.push_str(&core[end..]);
+        } else {
+            out.push_str(token);
+        }
+    }
+    replace_word_ci(&out, host, with)
 }
 
 /// Replaces whole-word, case-insensitive occurrences of `word`.
@@ -146,11 +176,18 @@ fn mask_profile_paths(text: &str) -> String {
         let name_start = i + len;
         out.push_str(&rest[..name_start]);
         let after = &rest[name_start..];
-        let name_len = after
-            .find([
-                '\\', '/', '"', '\'', ' ', '\n', '\r', '\t', ';', ',', ')', '<',
-            ])
-            .unwrap_or(after.len());
+        const STOPS: [char; 16] = [
+            '\\', '/', '"', '\'', '\n', '\r', '\t', ';', ',', ')', '<', '>', ':', '|', '*', '?',
+        ];
+        let end = after.find(STOPS).unwrap_or(after.len());
+        // "John Smith\Downloads": a name may have spaces when a separator
+        // follows it. Otherwise it ends at the first space.
+        let whole = after[end..].starts_with(['\\', '/', '"']) && end <= 64;
+        let name_len = if whole {
+            end
+        } else {
+            after[..end].find(' ').unwrap_or(end)
+        };
         let name = &after[..name_len];
         let keep = ["public", "default", "all users", "default user"]
             .iter()
@@ -282,6 +319,35 @@ fn latest<'a>(a: &'a Analysis, g: &Group) -> &'a Issue {
     &a.issues[g.issues[0]]
 }
 
+/// The startups inside the report's period.
+fn boots_in_range<'a>(
+    a: &'a Analysis,
+    tz: &Tz,
+    o: &ReportOptions,
+) -> Vec<&'a analysis::BootRecord> {
+    let from = tz.day_start(a.last_day - o.days + 1);
+    a.boots.iter().filter(|b| b.time >= from).collect()
+}
+
+/// A technical value for the report. The "Computer" of an event is always a PC
+/// name, also one this PC had before it was renamed.
+fn tech_value(m: &Masker, o: &ReportOptions, key: &str, value: &str) -> String {
+    if o.mask && key == "Computer" {
+        "<computer>".into()
+    } else {
+        m.mask(value)
+    }
+}
+
+/// "Installed shortly before it first happened: …" for the report.
+fn changes_line(a: &Analysis, g: &Group, tz: &Tz) -> Option<String> {
+    let list: Vec<String> = analysis::changes_before(a, g)
+        .iter()
+        .map(|(t, title)| format!("{title} ({})", timeutil::fmt_datetime(*t, tz)))
+        .collect();
+    (!list.is_empty()).then(|| list.join("; "))
+}
+
 fn sev_word(s: Severity) -> &'static str {
     match s {
         Severity::Critical => "SERIOUS",
@@ -299,7 +365,7 @@ pub fn summary(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
     };
     let mut s = String::new();
     let h = analysis::headline(a, tz, o.days);
-    s.push_str(&format!("{}\n{}\n\n", h.title, h.subtitle));
+    s.push_str(&format!("{}\n{}\n\n", h.title, m.mask(&h.subtitle)));
     for c in analysis::cards(a, tz, o.days) {
         let state = if c.count == 0 {
             c.card.all_clear().to_string()
@@ -387,6 +453,12 @@ pub fn text(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
         if !i.cause.is_empty() {
             s.push_str(&format!("  Likely cause: {}\n", m.mask(&i.cause)));
         }
+        if let Some(list) = changes_line(a, g, tz) {
+            s.push_str(&format!(
+                "  Installed in the three days before: {}\n",
+                m.mask(&list)
+            ));
+        }
         if !i.steps.is_empty() {
             s.push_str("  What to do:\n");
             for (n, step) in i.steps.iter().enumerate() {
@@ -405,16 +477,17 @@ pub fn text(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
                 ));
             }
             for (k, v) in i.tech.iter().take(12) {
-                s.push_str(&format!("  {k}: {}\n", m.mask(v)));
+                s.push_str(&format!("  {k}: {}\n", tech_value(&m, o, k, v)));
             }
         }
     }
     if o.technical && (!a.crash.dumps.is_empty() || !a.crash.settings.is_empty()) {
         s.push_str(&crate::crash::text::section_text(&a.crash, tz, &m));
     }
-    if !a.boots.is_empty() {
+    let boots = boots_in_range(a, tz, o);
+    if !boots.is_empty() {
         s.push_str("\nStartups\n--------\n");
-        for b in a.boots.iter().take(20) {
+        for b in boots.iter().take(20) {
             s.push_str(&format!(
                 "  {}  previous end: {:<12} boot: {}\n",
                 timeutil::fmt_datetime(b.time, tz),
@@ -550,6 +623,12 @@ pub fn html(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
                 h(&m.mask(&i.cause))
             ));
         }
+        if let Some(list) = changes_line(a, g, tz) {
+            s.push_str(&format!(
+                "<p><b>Installed in the three days before.</b> {}</p>",
+                h(&m.mask(&list))
+            ));
+        }
         if !i.steps.is_empty() {
             s.push_str("<ol>");
             for step in &i.steps {
@@ -570,7 +649,7 @@ pub fn html(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
                 s.push_str(&format!(
                     "<tr><th>{}</th><td>{}</td></tr>",
                     h(k),
-                    h(&m.mask(v))
+                    h(&tech_value(&m, o, k, v))
                 ));
             }
             s.push_str("</table>");
@@ -584,9 +663,10 @@ pub fn html(a: &Analysis, tz: &Tz, o: &ReportOptions) -> String {
     if o.technical && (!a.crash.dumps.is_empty() || !a.crash.settings.is_empty()) {
         s.push_str(&crate::crash::text::section_html(&a.crash, tz, &m));
     }
-    if !a.boots.is_empty() {
+    let boots = boots_in_range(a, tz, o);
+    if !boots.is_empty() {
         s.push_str("<h2>Startups and shutdowns</h2><div class=\"card\"><table><tr><th>Started</th><th>Startup took</th><th>How the session before ended</th></tr>");
-        for b in a.boots.iter().take(30) {
+        for b in boots.iter().take(30) {
             s.push_str(&format!(
                 "<tr><td>{}</td><td>{}</td><td>{}{}</td></tr>",
                 timeutil::fmt_datetime(b.time, tz),
@@ -674,6 +754,22 @@ mod tests {
         assert_eq!(
             m.mask("The process RuntimeBroker.exe has initiated the power off of computer DESKTOP-DEMO7 on behalf of user DESKTOP-DEMO7\\Alex"),
             "The process RuntimeBroker.exe has initiated the power off of computer <computer> on behalf of user <computer>\\<user>"
+        );
+        assert_eq!(
+            m.mask("C:\\Users\\John Smith\\Downloads\\x.exe"),
+            "C:\\Users\\<user>\\Downloads\\x.exe"
+        );
+        assert_eq!(
+            m.mask("\"C:\\Users\\John Smith\" was opened"),
+            "\"C:\\Users\\<user>\" was opened"
+        );
+        assert_eq!(
+            m.mask("C:\\Users\\Sam was deleted, see D:\\x"),
+            "C:\\Users\\<user> was deleted, see D:\\x"
+        );
+        assert_eq!(
+            m.mask("on desktop-demo7.corp.example, now"),
+            "on <computer>, now"
         );
         assert_eq!(m.mask("alexander stays"), "alexander stays");
         assert_eq!(m.mask("Signed in as Alex."), "Signed in as <user>.");

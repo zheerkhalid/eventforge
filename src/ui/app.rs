@@ -16,7 +16,7 @@ use eframe::egui::{
     Stroke, TextureHandle, Ui,
 };
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -256,6 +256,14 @@ impl App {
                 self.page = Page::Crashes;
                 self.crashes.scroll_to = Some(820.0);
             }
+            "problems-ignored" => {
+                if let Some(key) = data.a.groups.first().map(|g| g.key.clone()) {
+                    self.set_ignored(&key, true);
+                }
+                self.problems.show_ignored = true;
+                self.problems.search = "stopped".into();
+                self.page = Page::Problems;
+            }
             "timeline" => self.page = Page::Timeline,
             "startup" => self.page = Page::Startup,
             "apps" => self.page = Page::Apps,
@@ -354,10 +362,19 @@ impl App {
     fn poll_scan(&mut self, ctx: &egui::Context) {
         let Some(scan) = &mut self.scan else { return };
         let mut done = None;
-        while let Ok(msg) = scan.rx.try_recv() {
-            match msg {
-                Loaded::Progress(line) => scan.progress = line,
-                Loaded::Done(a) => done = Some(a),
+        loop {
+            match scan.rx.try_recv() {
+                Ok(Loaded::Progress(line)) => scan.progress = line,
+                Ok(Loaded::Done(a)) => {
+                    done = Some(a);
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.scan = None;
+                    self.toast("Reading the logs stopped unexpectedly.", true);
+                    return;
+                }
             }
         }
         if let Some(a) = done {
@@ -375,7 +392,19 @@ impl App {
         }
     }
 
-    fn set_analysis(&mut self, a: Analysis) {
+    /// Ignores a problem, or stops ignoring it.
+    pub(super) fn set_ignored(&mut self, key: &str, on: bool) {
+        self.settings.ignored.retain(|k| k != key);
+        if on {
+            self.settings.ignored.push(key.to_string());
+        }
+        if let Some(data) = &self.data {
+            self.set_analysis(data.a.clone());
+        }
+    }
+
+    fn set_analysis(&mut self, mut a: Analysis) {
+        analysis::mark_ignored(&mut a, &self.settings.ignored);
         self.data = Some(Arc::new(Data::new(a)));
         self.report.invalidate();
     }
@@ -390,6 +419,7 @@ impl App {
         }
         self.settings.repair();
         let rescan = self.settings.days != self.saved_settings.days;
+        let notify_changed = self.settings.notify != self.saved_settings.notify;
         self.saved_settings = self.settings.clone();
         if rescan {
             self.start_scan(ctx);
@@ -402,6 +432,11 @@ impl App {
         let on_disk = Settings::load(&dir);
         self.settings.notified_until = self.settings.notified_until.max(on_disk.notified_until);
         self.saved_settings.notified_until = self.settings.notified_until;
+        if !notify_changed {
+            // It may have been turned off from the icon near the clock.
+            self.settings.notify = on_disk.notify;
+            self.saved_settings.notify = on_disk.notify;
+        }
         if let Err(e) = self.settings.save(&dir) {
             self.toast(format!("Could not save the settings: {e}"), true);
         }

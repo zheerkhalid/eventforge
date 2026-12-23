@@ -137,6 +137,10 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
     sys::set_startup(sys::RUN_VALUE, on)
         .map_err(|e| format!("The start-with-Windows entry could not be changed: {e}"))?;
     if on {
+        // One that was just told to stop may still be there: wait for it.
+        if is_running() {
+            stop();
+        }
         if !is_running() && !sys::spawn_self(&["--watch"]) {
             return Err("The watcher could not be started.".into());
         }
@@ -207,19 +211,35 @@ fn notify(window: HWND, title: &str, text: &str) {
     }
 }
 
+/// From when on to look for new problems when the watcher starts: where it
+/// stopped last time, so that a blue screen recorded while Windows was still
+/// starting is announced. Not older than a week, never in the future.
+fn start_since(saved: i64, now: i64) -> i64 {
+    if saved <= 0 {
+        now - 60
+    } else {
+        saved.clamp(now - 7 * 86_400, now)
+    }
+}
+
 /// New serious issues logged after `since`, and the newest time seen.
 pub fn check(since: i64) -> (Vec<Issue>, i64) {
     let mut newest = since;
+    // The current second may still get more events: leave it for the next time.
+    let until = timeutil::now() - 2;
+    let ignored = Settings::load(&settings::default_data_dir()).ignored;
     let mut out = Vec::new();
     for channel in CHANNELS {
         let Ok(events) = crate::sources::evt::query_since(channel, since, 500) else {
             continue;
         };
-        for ev in &events {
+        for ev in events.iter().filter(|e| e.time <= until) {
             newest = newest.max(ev.time);
             for c in classify(ev) {
                 if let Classified::Issue(issue) = c {
-                    if worth_notifying(&issue) {
+                    if worth_notifying(&issue)
+                        && !ignored.contains(&crate::analysis::group_key(&issue))
+                    {
                         out.push(*issue);
                     }
                 }
@@ -227,6 +247,7 @@ pub fn check(since: i64) -> (Vec<Issue>, i64) {
         }
     }
     out.sort_by_key(|i| std::cmp::Reverse(i.time));
+    crate::analysis::dedupe(&mut out);
     (out, newest)
 }
 
@@ -389,7 +410,7 @@ pub fn run() -> i32 {
             *st.borrow_mut() = Some(State {
                 window,
                 stop,
-                since: s.notified_until.max(timeutil::now() - 60),
+                since: start_since(s.notified_until, timeutil::now()),
                 ticks: 0,
             })
         });
@@ -447,6 +468,16 @@ mod tests {
             Severity::Critical,
             "x"
         )));
+    }
+
+    #[test]
+    fn a_restart_continues_where_the_watcher_stopped() {
+        let now = 1_800_000_000;
+        // The PC crashed and took ten minutes to come back.
+        assert_eq!(start_since(now - 600, now), now - 600);
+        assert_eq!(start_since(0, now), now - 60);
+        assert_eq!(start_since(now - 90 * 86_400, now), now - 7 * 86_400);
+        assert_eq!(start_since(now + 5000, now), now);
     }
 
     #[test]

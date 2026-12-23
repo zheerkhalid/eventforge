@@ -501,6 +501,22 @@ pub fn raw() -> (Vec<RawEvent>, Vec<CrashDump>) {
         ),
     );
     b.push(SYS, WU, 19, 4, at(5, 4, 30), &[("updateTitle", "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.421.118.0)")], "Installation Successful.");
+    // A program installed the day before the second blue screen.
+    b.push(
+        APP,
+        "MsiInstaller",
+        1033,
+        4,
+        at(4, 19, 20),
+        &[
+            ("", "CamLink Studio"),
+            ("", "4.1.0"),
+            ("", "1033"),
+            ("", "0"),
+            ("", "Wavelink Inc."),
+        ],
+        "Windows Installer installed the product.",
+    );
     // A driver update that would not download.
     b.push(
         SYS,

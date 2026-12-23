@@ -20,6 +20,7 @@ const INFO_EVENTS: &[(&str, u32)] = &[
     ("Microsoft-Windows-Kernel-Power", 107),
     ("Microsoft-Windows-Power-Troubleshooter", 1),
     ("Microsoft-Windows-WindowsUpdateClient", 19),
+    ("MsiInstaller", 1033),
     ("Microsoft-Windows-Diagnostics-Performance", 100),
     ("Microsoft-Windows-Diagnostics-Performance", 200),
     ("Microsoft-Windows-Security-Auditing", 4625),
@@ -42,7 +43,8 @@ pub fn wanted(provider: &str, id: u32, level: u8) -> bool {
 /// The file name at the end of a path, without ` (HOST)`-style suffixes.
 pub fn file_name(path: &str) -> String {
     let p = path.trim();
-    let p = match p.find(" (") {
+    // The last one: "C:\Program Files (x86)\App\app.exe (PC)".
+    let p = match p.rfind(" (") {
         Some(i) if p.ends_with(')') => &p[..i],
         _ => p,
     };
@@ -155,6 +157,16 @@ fn values(ev: &RawEvent) -> Vec<(&'static str, String)> {
     }
     for name in ["updateTitle", "UpdateTitle", "PackageIdentifier"] {
         put("update", ev.get(name));
+    }
+    if ev.channel == "Reliability"
+        && same_provider(p, "Microsoft-Windows-WindowsUpdateClient")
+        && ev.event_id == 20
+    {
+        // Reliability records have the same values without their names.
+        put("update", ev.nth(1));
+        if let Some(c) = ev.nth(0).and_then(parse_num) {
+            put("code", Some(&hex8(c as u32)));
+        }
     }
     for name in [
         "errorCode",
@@ -303,6 +315,18 @@ pub fn classify(ev: &RawEvent) -> Vec<Classified> {
             title,
         }];
     }
+    if same_provider(p, "MsiInstaller") && id == 1033 {
+        // Name, version, language, status (0 = it worked), maker.
+        let name = ev.nth(0).unwrap_or("").trim();
+        if name.is_empty() || ev.nth(3).map(str::trim) != Some("0") {
+            return vec![Classified::Ignore];
+        }
+        let version = ev.nth(1).unwrap_or("").trim();
+        return vec![Classified::UpdateInstalled {
+            time: ev.time,
+            title: format!("{name} {version}").trim().to_string(),
+        }];
+    }
     if same_provider(p, "Microsoft-Windows-Diagnostics-Performance") {
         if id == 100 {
             let ms = ev.num("BootTime").unwrap_or(0) as u32;
@@ -402,10 +426,9 @@ pub fn classify(ev: &RawEvent) -> Vec<Classified> {
 /// `Microsoft-Windows-Kernel-PnP` → `Kernel-PnP`.
 pub fn friendly_provider(p: &str) -> String {
     let t = p.trim();
-    if t.len() > 18 && t[..18].eq_ignore_ascii_case("Microsoft-Windows-") {
-        t[18..].to_string()
-    } else {
-        t.to_string()
+    match t.get(..18) {
+        Some(p) if t.len() > 18 && p.eq_ignore_ascii_case("Microsoft-Windows-") => t[18..].into(),
+        _ => t.to_string(),
     }
 }
 
@@ -851,7 +874,15 @@ mod tests {
             file_name("C:\\Windows\\system32\\winlogon.exe (DESKTOP-1)"),
             "winlogon.exe"
         );
+        assert_eq!(
+            file_name("C:\\Program Files (x86)\\Tunebox\\tunebox.exe (DESKTOP-1)"),
+            "tunebox.exe"
+        );
         assert_eq!(file_name("tunebox.exe"), "tunebox.exe");
+        // A provider named in another script must not stop the program.
+        assert_eq!(friendly_provider("aサービス管理者"), "aサービス管理者");
+        assert!(!same_provider("aサービス管理者", "Disk"));
+        assert_eq!(parse_num("-2147483648"), Some(0x8000_0000));
         assert_eq!(disk_name("\\Device\\Harddisk1\\DR1"), "Disk 1");
         assert_eq!(hex8(0x9f), "0x0000009F");
         assert_eq!(
@@ -996,6 +1027,45 @@ mod tests {
             classify(&ev("Contoso-Thing", 4242, 3, &[]))[0],
             Classified::Ignore
         ));
+    }
+
+    #[test]
+    fn installs_and_reliability_copies() {
+        let msi = |status: &str| {
+            classify(&ev(
+                "MsiInstaller",
+                1033,
+                4,
+                &[
+                    ("", "Tunebox"),
+                    ("", "2.1.0"),
+                    ("", "1033"),
+                    ("", status),
+                    ("", "Tunebox Ltd"),
+                ],
+            ))
+        };
+        assert!(
+            matches!(&msi("0")[0], Classified::UpdateInstalled { title, .. } if title == "Tunebox 2.1.0")
+        );
+        assert!(matches!(msi("1603")[0], Classified::Ignore));
+        // The same failed update from the log and from the reliability records.
+        let log = ev(
+            "Microsoft-Windows-WindowsUpdateClient",
+            20,
+            2,
+            &[("errorCode", "0x800f0922"), ("updateTitle", "KB1")],
+        );
+        let mut copy = ev(
+            "Microsoft-Windows-WindowsUpdateClient",
+            20,
+            2,
+            &[("", "0x800f0922"), ("", "KB1"), ("", "{guid}")],
+        );
+        copy.channel = "Reliability".into();
+        let (a, b) = (issue_of(classify(&log)), issue_of(classify(&copy)));
+        assert_eq!((&a.subject, &a.code), (&b.subject, &b.code));
+        assert_eq!(a.subject, "KB1");
     }
 
     #[test]

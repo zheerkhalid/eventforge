@@ -21,6 +21,8 @@ pub struct Group {
     pub last: i64,
     /// Indexes into `Analysis::issues`, newest first.
     pub issues: Vec<usize>,
+    /// The user chose to ignore this problem.
+    pub ignored: bool,
 }
 
 /// One day of the stability chart.
@@ -205,7 +207,8 @@ pub fn scores(penalties: &[(Day, f32)], first: Day, last: Day) -> Vec<(Day, f32)
 /// A warning that repeats this many times in the period turns red.
 pub const ESCALATE_AT: usize = 5;
 
-fn group_key(issue: &Issue) -> String {
+/// The key of the group an issue falls into (also what "Ignore" remembers).
+pub fn group_key(issue: &Issue) -> String {
     format!("{}|{}", issue.rule, issue.subject).to_lowercase()
 }
 
@@ -236,6 +239,7 @@ pub fn group(issues: &[Issue]) -> Vec<Group> {
                     first: issue.time,
                     last: issue.time,
                     issues: vec![i],
+                    ignored: false,
                 });
             }
         }
@@ -341,7 +345,17 @@ pub fn boots(power: &[PowerEvent], issues: &[Issue], now: i64) -> Vec<BootRecord
                 pending_reason = Some(request_text(by, *restart, reason));
             }
             PowerKind::Shutdown => last_shutdown = Some(e.time),
-            PowerKind::ShutdownTime { ms } => last_shutdown_ms = Some(*ms),
+            PowerKind::ShutdownTime { ms } => match out.last_mut() {
+                // Windows measures a shutdown but logs it after the next start.
+                Some(b)
+                    if e.time - b.time < 15 * 60
+                        && b.previous_end_kind == EndKind::Clean
+                        && b.shutdown_ms.is_none() =>
+                {
+                    b.shutdown_ms = Some(*ms);
+                }
+                _ => last_shutdown_ms = Some(*ms),
+            },
             PowerKind::Unexpected { previous } => {
                 // Logged just after the boot it belongs to.
                 if let Some(b) = out.last_mut() {
@@ -523,8 +537,23 @@ pub fn build(
         }
     }
     issues.sort_by(|a, b| b.time.cmp(&a.time).then(a.title.cmp(&b.title)));
+    // Before merging: a start is matched with what was logged just after it.
+    let mut boots = boots(&power, &issues, now);
     dedupe(&mut issues);
     updates_ok.sort_by_key(|u| std::cmp::Reverse(u.0));
+    // The logs and the reliability records list the same installs.
+    let mut seen: Vec<(i64, String)> = Vec::new();
+    for (time, title) in updates_ok {
+        let copy = seen
+            .iter()
+            .rev()
+            .take_while(|(t, _)| t - time <= 120)
+            .any(|(_, x)| *x == title);
+        if !copy {
+            seen.push((time, title));
+        }
+    }
+    let updates_ok = seen;
 
     // Scores: penalties per day, each kind capped per day.
     let mut per: HashMap<(Day, Kind), f32> = HashMap::new();
@@ -554,7 +583,6 @@ pub fn build(
         .collect();
 
     let groups = group(&issues);
-    let mut boots = boots(&power, &issues, now);
     boots.retain(|b| b.time >= start);
     let apps = app_stats(&issues);
     let signin_failures = signin_seen.then(|| {
@@ -586,17 +614,47 @@ pub fn build(
     }
 }
 
-/// Drops the same problem seen twice: a reliability record copying an event,
-/// or a crash dump and its bug-check event (the event is kept, and gains the
-/// driver name from the dump).
-fn dedupe(issues: &mut Vec<Issue>) {
+/// Drops the same problem seen twice (`issues` newest first): a reliability
+/// record copying an event; a crash dump and its bug-check event (the event is
+/// kept, and gains the driver name from the dump); the "restarted without
+/// shutting down" record of a blue screen; and the .NET record of an app crash.
+pub(crate) fn dedupe(issues: &mut Vec<Issue>) {
     use crate::model::Origin;
     let mut keep = vec![true; issues.len()];
+    // Windows logs a blue screen at the next start, which can be the next
+    // morning. The same stop code with the same four numbers is the same crash.
+    let mut crashed_at: Vec<(usize, i64)> = Vec::new();
+    for i in 0..issues.len() {
+        let is_dump = |x: &Issue| matches!(x.origin, Origin::Dump { .. });
+        if issues[i].kind != Kind::BlueScreen || !is_dump(&issues[i]) {
+            continue;
+        }
+        let dump = &issues[i];
+        let numbers = stop_numbers(dump);
+        let event = (0..issues.len()).find(|&j| {
+            let e = &issues[j];
+            e.kind == Kind::BlueScreen
+                && !is_dump(e)
+                && e.rule == dump.rule
+                && !crashed_at.iter().any(|(k, _)| *k == j)
+                && (-20 * 60..14 * 86_400).contains(&(e.time - dump.time))
+                && numbers.len() == 4
+                && stop_numbers(e) == numbers
+        });
+        if let Some(j) = event {
+            crashed_at.push((j, issues[i].time.min(issues[j].time)));
+            merge_dump(issues, i, j);
+            keep[i] = false;
+        }
+    }
     for i in 0..issues.len() {
         if !keep[i] {
             continue;
         }
         for j in i + 1..issues.len() {
+            if !keep[i] {
+                break;
+            }
             if !keep[j] || (issues[i].time - issues[j].time).abs() > 20 * 60 {
                 if issues[i].time - issues[j].time > 20 * 60 {
                     break;
@@ -604,7 +662,33 @@ fn dedupe(issues: &mut Vec<Issue>) {
                 continue;
             }
             let (a, b) = (&issues[i], &issues[j]);
+            // Windows records a blue screen and, with its stop code, the
+            // restart that followed: one problem, not two.
+            let restart = |x: &Issue| x.kind == Kind::UnexpectedShutdown && x.code.is_some();
+            if restart(a) && b.kind == Kind::BlueScreen {
+                keep[i] = false;
+                continue;
+            }
+            if restart(b) && a.kind == Kind::BlueScreen {
+                keep[j] = false;
+                continue;
+            }
             if a.kind != b.kind {
+                continue;
+            }
+            // A crash of a .NET app is logged by .NET and by Windows.
+            if a.kind == Kind::AppCrash
+                && (a.time - b.time).abs() <= 10
+                && !a.subject.is_empty()
+                && a.subject.eq_ignore_ascii_case(&b.subject)
+                && is_dotnet(a) != is_dotnet(b)
+            {
+                let (net, other) = if is_dotnet(a) { (i, j) } else { (j, i) };
+                if let Some(name) = issues[net].code_name.clone() {
+                    issues[other].tech.push((".NET error".into(), name.clone()));
+                    issues[other].code_name = Some(name);
+                }
+                keep[net] = false;
                 continue;
             }
             let near = (a.time - b.time).abs() <= 5;
@@ -618,7 +702,7 @@ fn dedupe(issues: &mut Vec<Issue>) {
                 }
                 (Origin::Dump { .. }, Origin::Event { .. })
                 | (Origin::Event { .. }, Origin::Dump { .. })
-                    if a.kind == Kind::BlueScreen && a.code == b.code =>
+                    if a.kind == Kind::BlueScreen && a.rule == b.rule =>
                 {
                     // Keep the one with more detail (the dump names a driver).
                     let (dump, event) = if matches!(a.origin, Origin::Dump { .. }) {
@@ -626,39 +710,96 @@ fn dedupe(issues: &mut Vec<Issue>) {
                     } else {
                         (j, i)
                     };
-                    let subject = issues[dump].subject.clone();
-                    let tech = issues[dump].tech.clone();
-                    let (what, cause, steps) = (
-                        issues[dump].what.clone(),
-                        issues[dump].cause.clone(),
-                        issues[dump].steps.clone(),
-                    );
-                    let ev = &mut issues[event];
-                    if ev.subject.is_empty() && !subject.is_empty() {
-                        ev.subject = subject;
-                        // The dump's verdict says more than the stop code alone.
-                        ev.what = what;
-                        ev.cause = cause;
-                        ev.steps = steps;
-                    }
-                    for t in tech {
-                        if !ev.tech.iter().any(|(k, _)| *k == t.0) {
-                            ev.tech.push(t);
-                        }
-                    }
+                    merge_dump(issues, dump, event);
                     keep[dump] = false;
                 }
                 _ => {}
             }
         }
     }
+    // Show the crash when it happened, not when it was logged.
+    for (i, time) in crashed_at {
+        issues[i].time = time;
+    }
     let mut it = keep.iter();
     issues.retain(|_| *it.next().unwrap_or(&true));
+    issues.sort_by(|a, b| b.time.cmp(&a.time).then(a.title.cmp(&b.title)));
+}
+
+/// The four numbers after a stop code.
+fn stop_numbers(i: &Issue) -> Vec<String> {
+    i.tech
+        .iter()
+        .filter(|(k, _)| k.starts_with("Parameter "))
+        .map(|(_, v)| v.split(' ').next().unwrap_or("").to_string())
+        .collect()
+}
+
+/// Adds what a crash dump says to the event of the same blue screen.
+fn merge_dump(issues: &mut [Issue], dump: usize, event: usize) {
+    let d = issues[dump].clone();
+    let ev = &mut issues[event];
+    if ev.subject.is_empty() && !d.subject.is_empty() {
+        ev.subject = d.subject;
+        // The dump's verdict says more than the stop code alone.
+        ev.what = d.what;
+        ev.cause = d.cause;
+        ev.steps = d.steps;
+    }
+    for t in d.tech {
+        if !ev.tech.iter().any(|(k, _)| *k == t.0) {
+            ev.tech.push(t);
+        }
+    }
+}
+
+fn is_dotnet(i: &Issue) -> bool {
+    i.rule == ".NET Runtime/1026"
+}
+
+/// Marks the groups the user chose to ignore (by [`Group::key`]).
+pub fn mark_ignored(a: &mut Analysis, keys: &[String]) {
+    for g in &mut a.groups {
+        g.ignored = keys.contains(&g.key);
+    }
+}
+
+/// For each issue, whether the user ignores the problem it belongs to.
+fn ignored_issues(a: &Analysis) -> Vec<bool> {
+    let mut v = vec![false; a.issues.len()];
+    for g in a.groups.iter().filter(|g| g.ignored) {
+        for &i in &g.issues {
+            v[i] = true;
+        }
+    }
+    v
+}
+
+/// How long before a problem an install still counts as "just before".
+const CHANGE_SECS: i64 = 3 * 86_400;
+
+/// Updates and programs installed in the three days before a problem was first
+/// seen, newest first. Daily virus definitions are left out.
+pub fn changes_before<'a>(a: &'a Analysis, g: &Group) -> Vec<&'a (i64, String)> {
+    if matches!(g.kind, Kind::UpdateFailed | Kind::Security | Kind::Other) {
+        return Vec::new();
+    }
+    a.updates_ok
+        .iter()
+        .filter(|(t, _)| *t <= g.first && *t >= g.first - CHANGE_SECS)
+        .filter(|(_, title)| {
+            !["KB2267602", "KB4052623", "KB890830"]
+                .iter()
+                .any(|kb| title.contains(kb))
+        })
+        .take(6)
+        .collect()
 }
 
 /// Figures for the Home cards over the last `days` days.
 pub fn cards(a: &Analysis, tz: &Tz, days: i32) -> Vec<CardStat> {
     let from = tz.day_start(a.last_day - days + 1);
+    let ignored = ignored_issues(a);
     Kind::CARDS
         .iter()
         .map(|&card| {
@@ -667,10 +808,11 @@ pub fn cards(a: &Analysis, tz: &Tz, days: i32) -> Vec<CardStat> {
             let mut worst = None;
             let mut last = None;
             // Minor (green) items are not counted on the cards.
-            for i in a
+            for (_, i) in a
                 .issues
                 .iter()
-                .filter(|i| i.time >= from && i.severity > Severity::Info)
+                .enumerate()
+                .filter(|(n, i)| i.time >= from && i.severity > Severity::Info && !ignored[*n])
             {
                 if kinds.contains(&i.kind) {
                     count += 1;
@@ -682,7 +824,10 @@ pub fn cards(a: &Analysis, tz: &Tz, days: i32) -> Vec<CardStat> {
                 .groups
                 .iter()
                 .filter(|g| {
-                    kinds.contains(&g.kind) && g.last >= from && g.severity > Severity::Info
+                    kinds.contains(&g.kind)
+                        && g.last >= from
+                        && g.severity > Severity::Info
+                        && !g.ignored
                 })
                 .max_by_key(|g| (g.severity, g.count))
                 .map(|g| g.title.clone());
@@ -703,7 +848,7 @@ pub fn attention<'a>(a: &'a Analysis, tz: &Tz, days: i32) -> Vec<&'a Group> {
     let from = tz.day_start(a.last_day - days + 1);
     a.groups
         .iter()
-        .filter(|g| g.last >= from && g.kind.card().is_some())
+        .filter(|g| g.last >= from && g.kind.card().is_some() && !g.ignored)
         .filter(|g| {
             g.severity == Severity::Critical || (g.severity == Severity::Warning && g.count >= 3)
         })
@@ -719,11 +864,32 @@ pub fn headline(a: &Analysis, tz: &Tz, days: i32) -> Headline {
     };
     let need = attention(a, tz, days);
     let from = tz.day_start(a.last_day - days + 1);
+    let ignored = ignored_issues(a);
     let minor = a
         .issues
         .iter()
-        .filter(|i| i.time >= from && i.kind.card().is_some() && i.severity > Severity::Info)
+        .enumerate()
+        .filter(|(n, i)| {
+            i.time >= from && i.kind.card().is_some() && i.severity > Severity::Info && !ignored[*n]
+        })
         .count();
+    // Without the two main logs "no problems" would only be a guess.
+    let unread: Vec<&str> = a
+        .sources
+        .iter()
+        .filter(|s| s.problem.is_some() && ["System", "Application"].contains(&s.name.as_str()))
+        .map(|s| s.name.as_str())
+        .collect();
+    if need.is_empty() && !unread.is_empty() {
+        return Headline {
+            tone: Some(Severity::Warning),
+            title: "EventForge could not read everything".into(),
+            subtitle: format!(
+                "The {} log could not be read, so problems may be missing here. Try Refresh, or see Settings > Sources.",
+                unread.join(" log and the ")
+            ),
+        };
+    }
     match need.len() {
         0 if minor == 0 => Headline {
             tone: None,
@@ -987,6 +1153,166 @@ mod tests {
         let cards = cards(&a, &tz, 7);
         assert_eq!(cards.len(), 8);
         assert_eq!(cards[2].count, 5);
+    }
+
+    fn boxed(v: Vec<Issue>) -> Vec<Classified> {
+        v.into_iter()
+            .map(|i| Classified::Issue(Box::new(i)))
+            .collect()
+    }
+
+    #[test]
+    fn one_crash_is_one_problem() {
+        let tz = Tz::Fixed(0);
+        // A blue screen, and the restart record that names the same stop code.
+        let bs = issue(Kind::BlueScreen, Severity::Critical, NOW - 5000, "");
+        let mut restart = issue(Kind::UnexpectedShutdown, Severity::Critical, NOW - 5030, "");
+        restart.code = Some("0x0000009F".into());
+        // A power cut two hours earlier has no stop code and stays.
+        let power = issue(
+            Kind::UnexpectedShutdown,
+            Severity::Critical,
+            NOW - 12_000,
+            "",
+        );
+        // .NET and Windows both log the crash of a .NET app.
+        let crash = issue(Kind::AppCrash, Severity::Warning, NOW - 100, "Tunebox.exe");
+        let mut net = issue(Kind::AppCrash, Severity::Warning, NOW - 102, "tunebox.exe");
+        net.rule = ".NET Runtime/1026".into();
+        net.code_name = Some("System.IO.FileNotFoundException".into());
+        let a = build(
+            boxed(vec![bs, restart, power, crash, net]),
+            NOW,
+            7,
+            &tz,
+            vec![],
+            vec![],
+            false,
+        );
+        let kinds: Vec<Kind> = a.issues.iter().map(|i| i.kind).collect();
+        assert_eq!(
+            kinds,
+            [Kind::AppCrash, Kind::BlueScreen, Kind::UnexpectedShutdown]
+        );
+        assert_eq!(a.apps[0].crashes, 1);
+        assert_eq!(
+            a.issues[0].code_name.as_deref(),
+            Some("System.IO.FileNotFoundException")
+        );
+    }
+
+    #[test]
+    fn a_blue_screen_logged_the_next_morning_is_one() {
+        let numbers = |i: &mut Issue, last: &str| {
+            for (n, v) in ["0x1", "0x2", "0x3", last].iter().enumerate() {
+                i.tech.push((format!("Parameter {}", n + 1), v.to_string()));
+            }
+        };
+        let night = NOW - 40_000;
+        let morning = NOW - 5000;
+        let mut ev = issue(Kind::BlueScreen, Severity::Critical, morning, "");
+        numbers(&mut ev, "0x4");
+        let mut dump = issue(Kind::BlueScreen, Severity::Critical, night, "fake.sys");
+        dump.origin = Origin::Dump {
+            file: "a.dmp".into(),
+        };
+        numbers(&mut dump, "0x4  (an address)");
+        // Another crash with the same code but other numbers stays apart.
+        let mut other = issue(Kind::BlueScreen, Severity::Critical, night - 9000, "");
+        other.origin = dump.origin.clone();
+        numbers(&mut other, "0x5");
+        let mut restart = issue(
+            Kind::UnexpectedShutdown,
+            Severity::Critical,
+            morning - 30,
+            "",
+        );
+        restart.code = Some("0x0000009F".into());
+        let mut v = vec![ev, restart, dump, other];
+        dedupe(&mut v);
+        let left: Vec<(i64, &str)> = v.iter().map(|i| (i.time, i.subject.as_str())).collect();
+        assert_eq!(left, [(night, "fake.sys"), (night - 9000, "")]);
+    }
+
+    #[test]
+    fn ignored_problems_do_not_need_attention() {
+        let tz = Tz::Fixed(0);
+        let v = vec![
+            issue(Kind::Service, Severity::Critical, NOW - 100, "Helper"),
+            issue(Kind::Disk, Severity::Critical, NOW - 200, "Disk 1"),
+        ];
+        let mut a = build(boxed(v), NOW, 7, &tz, vec![], vec![], false);
+        assert_eq!(
+            attention(&a, &tz, 7).len(),
+            1 + usize::from(Kind::Service.card().is_some())
+        );
+        let disk = a.groups.iter().find(|g| g.kind == Kind::Disk).unwrap();
+        let key = disk.key.clone();
+        mark_ignored(&mut a, &[key]);
+        assert!(attention(&a, &tz, 7).iter().all(|g| g.kind != Kind::Disk));
+        assert!(cards(&a, &tz, 7)
+            .iter()
+            .all(|c| c.card != Card::Disk || (c.count == 0 && c.top.is_none())));
+        mark_ignored(&mut a, &[]);
+        assert!(attention(&a, &tz, 7).iter().any(|g| g.kind == Kind::Disk));
+    }
+
+    #[test]
+    fn unreadable_logs_are_not_called_stable() {
+        let tz = Tz::Fixed(0);
+        let sources = vec![SourceStatus {
+            name: "System".into(),
+            problem: Some("Could not be read".into()),
+            ..Default::default()
+        }];
+        let a = build(vec![], NOW, 7, &tz, sources, vec![], false);
+        let h = headline(&a, &tz, 7);
+        assert_eq!(h.tone, Some(Severity::Warning));
+        assert!(h.subtitle.contains("System log"));
+    }
+
+    #[test]
+    fn installs_before_a_problem() {
+        let tz = Tz::Fixed(0);
+        let install = |time: i64, title: &str| Classified::UpdateInstalled {
+            time,
+            title: title.into(),
+        };
+        let mut c = boxed(vec![issue(
+            Kind::AppCrash,
+            Severity::Warning,
+            NOW - 3600,
+            "Tunebox.exe",
+        )]);
+        c.extend([
+            install(NOW - 2 * 3600, "Tunebox 2.1.0"),
+            install(NOW - 2 * 3600 + 1, "Tunebox 2.1.0"),
+            install(NOW - 3 * 3600, "Security Intelligence Update - KB2267602"),
+            install(NOW - 1800, "Installed afterwards"),
+            install(NOW - 5 * DAY, "Long ago"),
+        ]);
+        let a = build(c, NOW, 30, &tz, vec![], vec![], false);
+        assert_eq!(a.updates_ok.len(), 4, "the copy is dropped");
+        let found: Vec<&str> = changes_before(&a, &a.groups[0])
+            .iter()
+            .map(|(_, t)| t.as_str())
+            .collect();
+        assert_eq!(found, ["Tunebox 2.1.0"]);
+    }
+
+    #[test]
+    fn shutdown_time_belongs_to_the_shutdown_before_the_start() {
+        let t = NOW - DAY;
+        let at = |time: i64, kind: PowerKind| PowerEvent { time, kind };
+        let power = vec![
+            at(t, PowerKind::Shutdown),
+            at(t + 60, PowerKind::Boot),
+            at(t + 200, PowerKind::ShutdownTime { ms: 95_000 }),
+            at(t + 40_000, PowerKind::Shutdown),
+            at(t + 40_100, PowerKind::Boot),
+        ];
+        let b = boots(&power, &[], NOW);
+        assert_eq!((b[1].shutdown_ms, b[0].shutdown_ms), (Some(95_000), None));
     }
 
     #[test]

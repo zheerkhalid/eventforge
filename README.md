@@ -21,7 +21,7 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
   <img alt="Read only" src="https://img.shields.io/badge/logs-read%20only-10C98F?style=flat-square" />
   <img alt="Setup and portable" src="https://img.shields.io/badge/setup%20%2B%20portable-no%20runtimes-10C98F?style=flat-square" />
   <img alt="No telemetry" src="https://img.shields.io/badge/telemetry-none-10C98F?style=flat-square" />
-  <img alt="Tests" src="https://img.shields.io/badge/tests-103%20passing-10C98F?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-111%20passing-10C98F?style=flat-square" />
   <img alt="Made by Zheer Khalid" src="https://img.shields.io/badge/made%20by-Zheer%20Khalid-E8466F?style=flat-square" />
 </p>
 
@@ -66,6 +66,8 @@ Crashes, blue screens, unexpected restarts, failed updates, disk and hardware er
 - What happened, when, and how serious it is (red, amber or green)
 - The likely cause and numbered steps to fix it
 - Repeats grouped: "This app crashed 12 times since Monday"
+- Updates and programs installed just before a problem first appeared
+- Ignore a problem you know about: it stops counting and is not announced
 - Technical details (event, IDs, source, raw XML) hidden until you ask
 - A button to search the web for the error code (only when you click it)
 

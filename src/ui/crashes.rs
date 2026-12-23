@@ -12,7 +12,7 @@ use crate::kb;
 use crate::model::{Confidence, CrashDump, Severity};
 use eframe::egui::{self, Color32, RichText, Ui};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -102,12 +102,15 @@ impl App {
     pub(super) fn crashes_ui(&mut self, ui: &mut Ui, data: &Data) {
         let p = pal(ui);
         if let Some(rx) = &self.crashes.loading {
-            if let Ok(r) = rx.try_recv() {
-                self.crashes.other = Some(Arc::new(r));
-                self.crashes.loading = None;
-            } else {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(150));
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.crashes.other = Some(Arc::new(r));
+                    self.crashes.loading = None;
+                }
+                Err(TryRecvError::Disconnected) => self.crashes.loading = None,
+                Err(TryRecvError::Empty) => ui
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(150)),
             }
         }
         let other = self.crashes.other.clone();

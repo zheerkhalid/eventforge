@@ -143,6 +143,7 @@ impl App {
         // Top row: back and copy.
         let mut back = false;
         let mut copy = false;
+        let mut ignore = false;
         ui.horizontal(|ui| {
             if widgets::ghost_button(ui, &Icon::BACK.with("Back")).clicked() {
                 back = true;
@@ -154,6 +155,20 @@ impl App {
                 {
                     copy = true;
                 }
+                let (label, hint) = if g.ignored {
+                    (
+                        Icon::REFRESH.with("Stop ignoring"),
+                        "Count this problem again",
+                    )
+                } else {
+                    (
+                        Icon::CHECK.with("Ignore"),
+                        "For something you know about: it no longer counts on Home and is not announced. Problems still lists it under \"ignored\", and you can undo this.",
+                    )
+                };
+                if widgets::ghost_button(ui, &label).on_hover_text(hint).clicked() {
+                    ignore = true;
+                }
             });
         });
         if back {
@@ -161,8 +176,23 @@ impl App {
             return;
         }
         if copy {
-            ui.ctx().copy_text(plain_text(g, issue, &tz, now));
+            let mut text = plain_text(g, issue, &tz, now);
+            if self.settings.mask_reports {
+                text = crate::report::Masker::for_this_pc().mask(&text);
+            }
+            ui.ctx().copy_text(text);
             self.toast("Copied to the clipboard.", false);
+        }
+        if ignore {
+            self.set_ignored(&g.key, !g.ignored);
+            self.toast(
+                if g.ignored {
+                    "This problem counts again."
+                } else {
+                    "Ignored. You find it at the end of the Problems page."
+                },
+                false,
+            );
         }
         ui.add_space(4.0);
 
@@ -272,6 +302,27 @@ impl App {
                             });
                         }
                         self.times_card(ui, data, g, &tz, now);
+                        let changes = analysis::changes_before(&data.a, g);
+                        if !changes.is_empty() {
+                            section_card(ui, Icon::APPS, "Installed just before", |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("In the three days before this was first seen. Not proof, but a good place to start: update it again or remove it to test.")
+                                            .size(12.5)
+                                            .color(p.muted),
+                                    )
+                                    .wrap(),
+                                );
+                                for (t, title) in changes {
+                                    widgets::any_paragraph(ui, title, 13.5, false, p.text);
+                                    ui.label(
+                                        RichText::new(widgets::when(*t, &tz, now))
+                                            .size(12.0)
+                                            .color(p.faint),
+                                    );
+                                }
+                            });
+                        }
                     });
                 });
                 ui.add_space(4.0);

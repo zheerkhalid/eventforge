@@ -72,7 +72,7 @@ pub fn parse_num(text: &str) -> Option<u64> {
     }
     if let Some(neg) = t.strip_prefix('-') {
         let v: i64 = neg.parse().ok()?;
-        return Some((-(v as i32) as u32) as u64);
+        return Some((v as i32).wrapping_neg() as u32 as u64);
     }
     t.parse().ok()
 }
@@ -81,10 +81,11 @@ pub fn parse_num(text: &str) -> Option<u64> {
 pub fn same_provider(a: &str, b: &str) -> bool {
     fn core(s: &str) -> &str {
         let t = s.trim();
-        if t.len() > 18 && t[..18].eq_ignore_ascii_case("Microsoft-Windows-") {
-            &t[18..]
-        } else {
-            t
+        // `get`, not an index: a name in another script may have no character
+        // boundary there.
+        match t.get(..18) {
+            Some(p) if t.len() > 18 && p.eq_ignore_ascii_case("Microsoft-Windows-") => &t[18..],
+            _ => t,
         }
     }
     core(a).eq_ignore_ascii_case(core(b))
